@@ -39,9 +39,13 @@ function globToRegex(glob) {
   return new RegExp(`^${re}$`);
 }
 
-/** Files git knows about (tracked + untracked, not ignored), as forward-slash paths. */
-function gitFiles(dir) {
-  const r = spawnSync("git", ["-C", dir, "ls-files", "--cached", "--others", "--exclude-standard", "-z"], { encoding: "utf8" });
+/**
+ * Files git knows about, as forward-slash paths. committedOnly leaves out
+ * untracked files, so scratch files in the source never reach a flavor.
+ */
+function gitFiles(dir, { committedOnly = false } = {}) {
+  const args = committedOnly ? ["ls-files", "--cached", "-z"] : ["ls-files", "--cached", "--others", "--exclude-standard", "-z"];
+  const r = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
   if (r.status !== 0) die(`git ls-files failed in ${dir}: ${r.stderr}`);
   return r.stdout.split("\0").filter(Boolean).filter((f) => fs.existsSync(path.join(dir, f)));
 }
@@ -96,7 +100,7 @@ function build(name, out) {
   // Remove the flavor's current files, then write the new tree.
   for (const f of gitFiles(out)) fs.rmSync(path.join(out, f), { force: true });
   let n = 0;
-  for (const f of gitFiles(REPO)) {
+  for (const f of gitFiles(REPO, { committedOnly: true })) {
     if (isRemoved(fl, f) || fl.overlay.includes(f)) continue;
     copy(path.join(REPO, f), path.join(out, f)); n++;
   }
