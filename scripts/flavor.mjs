@@ -118,6 +118,15 @@ function build(name, out) {
   };
   prune(out);
 
+  // Windows checkouts do not carry the executable bit; copy it from git's index.
+  const modes = spawnSync("git", ["-C", REPO, "ls-files", "-s"], { encoding: "utf8" }).stdout.split("\n");
+  for (const line of modes) {
+    const m = line.match(/^100755 \S+ \d\t(.+)$/);
+    if (!m || isRemoved(fl, m[1]) || !fs.existsSync(path.join(out, m[1]))) continue;
+    spawnSync("git", ["-C", out, "add", "--", m[1]]);
+    spawnSync("git", ["-C", out, "update-index", "--chmod=+x", "--", m[1]]);
+  }
+
   console.log(`wrote ${n} files to ${out}`);
   const problems = scan(name, out);
   const st = spawnSync("git", ["-C", out, "status", "--short"], { encoding: "utf8" }).stdout.trim();

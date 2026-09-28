@@ -15,6 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
@@ -65,10 +66,30 @@ export function startServer(port = 8765) {
 
 // ── Chrome ───────────────────────────────────────────────────────────────────
 
+/**
+ * On macOS and Linux, Chrome started with --user-data-dir looks for native
+ * messaging hosts only in <user-data-dir>/NativeMessagingHosts, not in the
+ * normal per-user folder setup writes to. (Windows uses the registry, which is
+ * shared.) Point the throwaway profile at the launcher setup installed.
+ */
+function registerHostForProfile(profile) {
+  if (process.platform === "win32") return;
+  const { stateDir } = createRequire(import.meta.url)(path.join(REPO, "shared", "bridge-path.js"));
+  const launcher = path.join(stateDir(), "periscope-host.sh");
+  if (!fs.existsSync(launcher)) throw new Error(`${launcher} not found; run node scripts/setup.mjs first`);
+  const dir = path.join(profile, "NativeMessagingHosts");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "dev.periscope.host.json"), JSON.stringify({
+    name: "dev.periscope.host", description: "Periscope (e2e profile)", path: launcher, type: "stdio",
+    allowed_origins: [`chrome-extension://${EXT_ID}/`],
+  }, null, 2));
+}
+
 export async function launchChrome({ port = 9333, env = {}, headless = false } = {}) {
   const bin = process.env.PERISCOPE_CHROME ?? CHROME_PATHS[process.platform]?.find((p) => fs.existsSync(p));
   if (!bin) throw new Error("Chrome not found; set PERISCOPE_CHROME");
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "periscope-e2e-"));
+  registerHostForProfile(profile);
   const args = [
     `--remote-debugging-port=${port}`,
     `--remote-allow-origins=http://127.0.0.1:${port}`,

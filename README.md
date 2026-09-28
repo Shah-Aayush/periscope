@@ -118,7 +118,7 @@ Any other MCP client works too. The server is plain stdio: `node /path/to/perisc
 | Claude Code (`claude`) | `claude` | Run `claude` once to sign in |
 | Codex CLI (`codex`) | `codex` | Run `codex` once to sign in |
 | Gemini CLI (`gemini`) | `gemini` | Run `gemini` once to sign in |
-| IBM Bob Shell (`bob`) | `bob` | Run `bob` once to sign in |
+| IBM Bob Shell 2 or later (`bob`) | `bob` | Run `bob` once to sign in |
 | `llm` by Simon Willison | `llm` | Set a key with `llm keys set` |
 | Ollama | `ollama:<model>` | Fully local. Pull the model first, for example `ollama pull llama3.2` |
 

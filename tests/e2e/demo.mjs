@@ -99,7 +99,7 @@ try {
   await sleep(2600);
 
   scene("Ask: \"What's broken here?\"");
-  await pv(`document.querySelectorAll(".tile")[1].click()`);
+  await pv(`document.querySelectorAll(".thread:not([hidden]) .tile")[1].click()`);
   await waitFor(`document.querySelector(".msg.assistant .body ol") && document.querySelector("#stop[hidden]")`);
   await sleep(2600);
 

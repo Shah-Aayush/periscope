@@ -262,6 +262,9 @@ readExtensionMessages((msg) => {
       socketSend(p.socket, { id: p.clientReqId, result: msg.result ?? errorResult("Empty result from browser") });
       return;
     }
+    case "LOG":
+      log("ext:", String(msg.text ?? "").slice(0, 500));
+      return;
     case "PING":
       sendToExtension({ type: "PONG" });
       return;

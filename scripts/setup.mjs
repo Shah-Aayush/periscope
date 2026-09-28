@@ -167,6 +167,34 @@ function hostManifest(wrapper) {
   };
 }
 
+// Every install of a CLI we can find: the one on PATH first, then known folders.
+function installsOf(b) {
+  const seen = new Set();
+  return [chatLib.locate(b), ...b.candidates()].filter((p) => p && fs.existsSync(p) && !seen.has(p) && seen.add(p));
+}
+
+function versionOf(b, p) {
+  const shell = IS_WIN && /\.(cmd|bat)$/i.test(p);
+  const r = spawnSync(shell ? `"${p}"` : p, b.versionArgs, {
+    encoding: "utf8", shell, timeout: 20000, windowsHide: true,
+    env: { ...process.env, PATH: [path.dirname(p), process.env.PATH].join(path.delimiter) },
+  });
+  return r.status === 0 ? (r.stdout || "").trim().split("\n")[0] : null;
+}
+
+// The first install that runs and is new enough: people often have an old
+// copy left behind next to the one they actually use.
+function pickInstall(b) {
+  const rejected = [];
+  for (const p of installsOf(b)) {
+    const v = versionOf(b, p);
+    if (!v) { rejected.push(`${p} (did not run)`); continue; }
+    if (b.minVersion && !chatLib.versionAtLeast(v, b.minVersion)) { rejected.push(`${p} (${v}; ${b.minVersion} or later needed)`); continue; }
+    return { path: p, version: v, rejected };
+  }
+  return { path: null, rejected };
+}
+
 function chooseChat(requested) {
   const backends = chatLib.loadBackends();
   const order = (BRAND.chatBackends ?? Object.keys(backends)).filter((id) => backends[id]);
@@ -174,16 +202,18 @@ function chooseChat(requested) {
     const [id, model] = requested.split(":");
     const b = backends[id];
     if (!b) return { error: `Unknown chat CLI "${id}". Available: ${order.join(", ")}` };
-    const p = chatLib.locate(b);
-    return { backend: b, path: p, model: model || undefined, missing: !p };
+    const pick = pickInstall(b);
+    return { backend: b, ...pick, model: model || undefined, missing: !pick.path };
   }
+  const rejected = [];
   for (const id of order) {
     const b = backends[id];
     if (b.needsModel) continue; // needs an explicit --chat id:model
-    const p = chatLib.locate(b);
-    if (p) return { backend: b, path: p };
+    const pick = pickInstall(b);
+    rejected.push(...pick.rejected);
+    if (pick.path) return { backend: b, ...pick, rejected };
   }
-  return { backend: backends[order[0]], path: null, missing: true };
+  return { backend: backends[order[0]], path: null, missing: true, rejected };
 }
 
 async function selectClients(requested) {
@@ -231,12 +261,12 @@ async function install(argv) {
   step("3. Chat in the side panel");
   const chat = chooseChat(optionValue(argv, "--chat"));
   const cfg = readJson(CONFIG, {});
-  delete cfg.bobPath;
   if (chat.error) { bad(chat.error); process.exit(1); }
   if (chat.backend) {
     cfg.chat = { id: chat.backend.id, path: chat.path ?? null, ...(chat.model ? { model: chat.model } : {}) };
     if (chat.missing) warn(`${chat.backend.label} not found. ${chat.backend.install} Browser control from MCP clients works without it.`);
-    else ok(`${chat.backend.label}${chat.model ? ` (${chat.model})` : ""}: ${chat.path}`);
+    else ok(`${chat.backend.label} ${chat.version}${chat.model ? ` (${chat.model})` : ""}: ${chat.path}`);
+    for (const r of chat.rejected ?? []) warn(`skipped ${r}`);
   }
 
   step("4. Connecting MCP clients");

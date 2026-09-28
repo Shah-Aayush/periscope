@@ -24,7 +24,12 @@ function broadcast(msg) {
 }
 
 native.onNativeState((s) => broadcast({ type: "native_state", state: s }));
-tools.onActivity((evt) => broadcast({ type: "activity", evt }));
+tools.onActivity((evt) => {
+  broadcast({ type: "activity", evt });
+  // Failures and slow calls go to the helper log, so a bug report has timings.
+  const e = evt.entry;
+  if (evt.kind === "end" && (!e.ok || e.ms > 5000)) native.log(`${e.source} ${e.name} ${e.ms}ms ${e.ok ? "ok" : "FAILED"}: ${e.summary}`);
+});
 capture.onCaptureEvent((kind, tabId, entry) => {
   if (!panels.size) return;
   if (kind === "console") broadcast({ type: "console_entry", tabId, entry });
@@ -167,6 +172,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 // ── Tab lifecycle ────────────────────────────────────────────────────────────
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  broadcast({ type: "tab_closed", tabId });
   capture.forgetTab(tabId);
   cdp.detach(tabId).catch(() => {});
 });

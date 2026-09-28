@@ -89,19 +89,33 @@ try {
     return await pv(`return document.querySelector("#status-text").textContent`);
   });
   await check("welcome shows page context and suggestions", async () => {
-    await waitFor(`document.querySelectorAll(".tile").length === 4`);
+    await waitFor(`document.querySelectorAll(".thread:not([hidden]) .tile").length === 4`);
     const title = await pv(`return document.querySelector("#context-title").textContent`);
     expect(title.includes("Acme"), title);
     await shot("welcome");
   });
 
   await check("Ask: 'What's broken here?' streams a Markdown answer", async () => {
-    await pv(`document.querySelectorAll(".tile")[1].click()`);
+    await pv(`document.querySelectorAll(".thread:not([hidden]) .tile")[1].click()`);
     await waitFor(`document.querySelector(".msg.assistant .body") && document.querySelector(".msg.assistant .body").innerText.length > 40 && !document.querySelector(".msg.assistant .loader") && !document.querySelector("#stop:not([hidden])")`, T(30000));
     const t = await pv(`return document.querySelector(".msg.assistant .body").innerText`);
     if (REAL) expect(/500|ticket|image|alt|overflow/i.test(t), t.slice(0, 400));
     else expect(t.includes("fails to load"), t.slice(0, 300));
     await shot("ask");
+  });
+
+  await check("each tab keeps its own conversation", async () => {
+    const visibleMsgs = `[...document.querySelectorAll(".thread:not([hidden]) .msg")].length`;
+    const before = await pv(`return ${visibleMsgs}`);
+    expect(before >= 2, `expected the Ask conversation, saw ${before} messages`);
+    const other = await swEval(`const t = await chrome.tabs.create({ windowId: ${winId}, url: "http://127.0.0.1:8765/onboarding-form/", active: true }); return t.id;`);
+    await waitFor(`document.querySelector("#context-title").textContent.length && !document.querySelector("#context-title").textContent.includes("Acme")`, 10000);
+    await waitFor(`document.querySelector(".thread:not([hidden]) .welcome")`, 5000);
+    expect((await pv(`return ${visibleMsgs}`)) === 0, "new tab should start with an empty conversation");
+    await swEval(`const [t] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/playground/*" }); await chrome.tabs.update(t.id, { active: true }); return 1;`);
+    await waitFor(`document.querySelector("#context-title").textContent.includes("Acme")`, 5000);
+    expect((await pv(`return ${visibleMsgs}`)) === before, "the playground conversation should come back");
+    await swEval(`await chrome.tabs.remove(${other}); return 1;`);
   });
 
   await check("Console tab shows the page's error with a badge", async () => {

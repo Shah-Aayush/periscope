@@ -17,7 +17,12 @@ export function onCdpEvent(fn) { listeners.add(fn); }
 chrome.debugger.onEvent.addListener((source, method, params) => {
   const tabId = source.tabId;
   if (!tabId) return;
-  if (method === "Page.javascriptDialogOpening") dialogs.set(tabId, { type: params.type, message: params.message, defaultPrompt: params.defaultPrompt });
+  if (method === "Page.javascriptDialogOpening") {
+    const d = { type: params.type, message: params.message, defaultPrompt: params.defaultPrompt };
+    dialogs.set(tabId, d);
+    for (const fn of dialogWaiters.get(tabId) ?? []) fn(d);
+    dialogWaiters.delete(tabId);
+  }
   if (method === "Page.javascriptDialogClosed") dialogs.delete(tabId);
   if (method === "Network.requestWillBeSent") {
     if (!cdpRequests.has(tabId)) cdpRequests.set(tabId, new Map());
@@ -57,8 +62,43 @@ export async function detach(tabId) {
   try { await chrome.debugger.detach({ tabId }); } catch {}
 }
 
-export function send(tabId, method, params = {}) {
-  return chrome.debugger.sendCommand({ tabId }, method, params);
+export class CdpTimeout extends Error {}
+
+/**
+ * Send a CDP command. Commands that need the page to render (input, screenshots)
+ * can wait for a long time while Chrome has paused the page, for example when
+ * its window is minimized, so every command gets a deadline.
+ */
+export function send(tabId, method, params = {}, timeoutMs = 15000) {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new CdpTimeout(`Chrome did not answer ${method} within ${Math.round(timeoutMs / 1000)}s`)), timeoutMs);
+  });
+  const call = chrome.debugger.sendCommand({ tabId }, method, params);
+  call.catch(() => {}); // it may settle after the deadline
+  return Promise.race([call, deadline]).finally(() => clearTimeout(timer));
+}
+
+const dialogWaiters = new Map(); // tabId -> Set(resolve)
+
+/**
+ * Run an input action, but stop waiting if it opens a JavaScript dialog: CDP
+ * input calls do not return while alert/confirm/prompt is showing, so without
+ * this a click on "Delete" hangs until the tool times out.
+ * Resolves to null, or to the dialog { type, message } that opened.
+ */
+export async function guardDialog(tabId, action) {
+  let resolveDialog;
+  const opened = new Promise((r) => { resolveDialog = r; });
+  if (!dialogWaiters.has(tabId)) dialogWaiters.set(tabId, new Set());
+  dialogWaiters.get(tabId).add(resolveDialog);
+  const running = Promise.resolve().then(action);
+  try {
+    return await Promise.race([running.then(() => null), opened]);
+  } finally {
+    running.catch(() => {});
+    dialogWaiters.get(tabId)?.delete(resolveDialog);
+  }
 }
 
 export function pendingDialog(tabId) { return dialogs.get(tabId) ?? null; }
@@ -181,9 +221,16 @@ export async function insertText(tabId, text) {
 
 // ── Screenshots ──────────────────────────────────────────────────────────────
 
-export async function screenshot(tabId, { fullPage = false, clip = null } = {}) {
+export async function screenshot(tabId, { fullPage = false, clip = null, hidden = false } = {}) {
   const params = { format: "jpeg", quality: 80, captureBeyondViewport: false };
-  if (fullPage) {
+  if (hidden && !fullPage && !clip) {
+    // A plain viewport capture waits for a frame that never comes while the
+    // window is minimized; capturing "beyond the viewport" renders on demand.
+    const m = await send(tabId, "Page.getLayoutMetrics");
+    const v = m.cssVisualViewport ?? m.visualViewport;
+    params.captureBeyondViewport = true;
+    params.clip = { x: v.pageX, y: v.pageY, width: v.clientWidth, height: v.clientHeight, scale: 1 };
+  } else if (fullPage) {
     const m = await send(tabId, "Page.getLayoutMetrics");
     const size = m.cssContentSize ?? m.contentSize;
     params.captureBeyondViewport = true;
@@ -191,7 +238,7 @@ export async function screenshot(tabId, { fullPage = false, clip = null } = {}) 
   } else if (clip) {
     params.clip = { ...clip, scale: 1 };
   }
-  const res = await send(tabId, "Page.captureScreenshot", params);
+  const res = await send(tabId, "Page.captureScreenshot", params, 30000);
   if (!res?.data) throw new Error("Screenshot returned no data");
   return res.data; // base64 jpeg
 }

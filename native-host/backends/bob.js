@@ -1,37 +1,81 @@
 "use strict";
-// IBM Bob Shell: `bob -o stream-json`, prompt on stdin.
+// IBM Bob Shell 2.x, headless: `bob run -f stream-json`, prompt on stdin.
+//
+// Output is one JSON event per line. The parser reads assistant text from any
+// of the shapes Bob Shell emits for it (streamed message content, the
+// attempt_completion tool result, or the final result event) and never shows
+// the echoed user prompt or thinking blocks.
+const fs = require("fs");
 const path = require("path");
 const os = require("os");
+
+function nvmBobs(home) {
+  const base = path.join(home, ".nvm", "versions", "node");
+  try {
+    return fs.readdirSync(base)
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+      .map((v) => path.join(base, v, "bin", "bob"));
+  } catch { return []; }
+}
+
+const text = (v) => (typeof v === "string" ? v : Array.isArray(v) ? v.map((p) => (typeof p === "string" ? p : p?.text ?? "")).join("") : v?.text ?? "");
 
 module.exports = {
   id: "bob",
   label: "Bob Shell",
-  install: "Install Bob Shell, then run `bob` once in a terminal to sign in.",
+  install: "Install Bob Shell 2 or later, then run `bob` once in a terminal to sign in.",
   command: "bob",
+  minVersion: "2.0.0",
+  // PATH comes first (see chat.js locate); these cover installs Chrome's
+  // minimal PATH cannot see.
   candidates: (home = os.homedir()) => process.platform === "win32"
-    ? [path.join(process.env.APPDATA || "", "npm", "bob.cmd"), path.join(process.env.LOCALAPPDATA || "", "IBM", "bob", "bin", "bob.exe"), path.join(home, ".bob", "bin", "bob.exe")]
-    : ["/opt/homebrew/bin/bob", "/usr/local/bin/bob", path.join(home, ".local", "bin", "bob"), path.join(home, ".bob", "bin", "bob"), "/usr/bin/bob"],
+    ? [path.join(process.env.APPDATA || "", "npm", "bob.cmd"), path.join(process.env.LOCALAPPDATA || "", "IBM", "bob", "bin", "bob.exe")]
+    : [...nvmBobs(home), path.join(home, ".local", "bin", "bob"), "/opt/homebrew/bin/bob", "/usr/local/bin/bob", "/usr/bin/bob"],
   versionArgs: ["--version"],
-  invocation: (prompt) => ({ args: ["-o", "stream-json"], stdin: prompt }),
-  // One JSON object per line; assistant text arrives as message deltas.
-  parser(emit) {
-    let gotText = false;
+  // --disable-mcp: the panel only needs an answer, and starting every MCP
+  // server the user has configured (some run in Docker) on each question is slow.
+  invocation: (prompt) => ({ args: ["run", "-f", "stream-json", "--accept-license", "--disable-mcp"], stdin: prompt }),
+  parser(emit, fail) {
+    let streamed = false;
     let thinking = false;
+    const toolNames = new Map();
+    const say = (t) => {
+      if (!t) return;
+      if (t.includes("<thinking>")) thinking = true;
+      if (thinking) {
+        if (!t.includes("</thinking>")) return;
+        thinking = false;
+        t = t.split("</thinking>").pop();
+      }
+      if (!t.trim() && !streamed) return;
+      streamed = true;
+      emit(t);
+    };
     return {
       line(line) {
         let o;
         try { o = JSON.parse(line); } catch { return; }
-        if (o.type === "message" && o.role === "assistant" && o.delta && o.content) {
-          const t = o.content;
-          if (t.includes("<thinking>")) thinking = true;
-          if (t.includes("</thinking>")) { thinking = false; return; }
-          if (thinking || t.startsWith("[using tool") || t.startsWith("---output---")) return;
-          if (t.trim()) gotText = true;
-          emit(t);
+        const type = o.type;
+        if (type === "message" || type === "assistant") {
+          if ((o.role ?? "assistant") !== "assistant") return; // the echoed prompt
+          // "delta" is either the piece of text or just a true/false flag next to "content".
+          const piece = o.delta && typeof o.delta !== "boolean" ? o.delta : (o.content ?? o.text);
+          say(text(piece));
+        } else if (type === "tool_use") {
+          toolNames.set(o.tool_id ?? o.id, o.tool_name ?? o.name);
+          if ((o.tool_name ?? o.name) === "attempt_completion" && !streamed) say(text(o.parameters?.result ?? o.input?.result));
+        } else if (type === "tool_result") {
+          const name = toolNames.get(o.tool_id ?? o.tool_use_id);
+          if (name === "attempt_completion" && !streamed) say(text(o.output ?? o.content));
+        } else if (type === "result") {
+          if (o.is_error || o.status === "error" || o.subtype === "error") fail(text(o.error ?? o.result ?? o.message) || "Bob Shell reported an error");
+          else if (!streamed) say(text(o.result ?? o.response ?? o.output));
+        } else if (type === "error") {
+          fail(text(o.message ?? o.error) || "Bob Shell reported an error");
         }
-        if (o.type === "tool_result" && o.output?.trim() && !gotText) { gotText = true; emit(o.output.trim()); }
       },
     };
   },
-  authError: /auth|login|credential|unauthori[sz]ed/i,
+  authError: /auth|login|sign in|credential|unauthori[sz]ed|invalid or expired api key|expired/i,
+  authHelp: "Your Bob Shell sign-in has expired or is missing. Run `bob` once in a terminal to sign in again, then retry.",
 };

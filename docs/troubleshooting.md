@@ -46,9 +46,15 @@ Chrome could not find `dev.periscope.host`. Run `node scripts/setup.mjs`, then c
 - After a navigation, refs from an older snapshot are invalid. Take a new `browser_snapshot`.
 - Inside cross-origin iframes the outline cannot see elements; use coordinates or open the frame's URL in its own tab.
 
-## A tool hangs, then says the page did not respond
+## Tools are slow or fail while Chrome is minimized
 
-A JavaScript `alert`, `confirm` or `prompt` is probably open. Call `browser_handle_dialog`.
+Chrome pauses pages in a minimized window: hovering cannot open menus and clicks slow down. A window that is only covered by another app keeps working. By default Periscope tries to bring Chrome back when it needs to act (Settings, "Bring Chrome back when it is minimized"); some systems do not allow that, and then the tool says so instead of hanging. Screenshots still work while minimized.
+
+Switching tabs with `browser_tabs` does not raise the Chrome window, so it does not take keyboard focus from your editor.
+
+## A click opens an alert or confirm dialog
+
+The click returns straight away and says a dialog is open. Call `browser_handle_dialog` to accept or dismiss it.
 
 ## Chrome shows "Periscope started debugging this browser"
 

@@ -175,13 +175,15 @@ try {
     return `volume ${v}`;
   });
 
-  await check("browser_handle_dialog accepts a confirm()", async () => {
+  await check("a click that opens confirm() returns at once; then the dialog is accepted", async () => {
     const del = textOf(await mcp.callTool({ name: "browser_find", arguments: { query: "Delete all" } })).match(/\[ref=(e\d+)\]/)[1];
-    const clicking = mcp.callTool({ name: "browser_click", arguments: { ref: del } });
-    await sleep(700);
+    // Sequential, the way an agent calls tools: the click must not wait for the dialog.
+    const t0 = Date.now();
+    const c = await mcp.callTool({ name: "browser_click", arguments: { ref: del } });
+    expect(Date.now() - t0 < 8000, `click took ${Date.now() - t0}ms`);
+    expect(textOf(c).includes("Delete every ticket?") && textOf(c).includes("browser_handle_dialog"), textOf(c));
     const d = await mcp.callTool({ name: "browser_handle_dialog", arguments: { accept: true } });
     expect(!d.isError, textOf(d));
-    await clicking;
     const w = await mcp.callTool({ name: "browser_wait_for", arguments: { text: "All tickets deleted", timeoutMs: 4000 } });
     expect(!w.isError, textOf(w));
   });
@@ -355,6 +357,24 @@ try {
     expect(m, t);
     const s = await mcp.callTool({ name: "browser_tabs", arguments: { action: "select", tabId: Number(m[1]) } });
     expect(!s.isError, textOf(s));
+  });
+
+  // Last: minimizing can leave Chrome in a state later checks would trip on.
+  await check("with Chrome minimized, tools answer instead of hanging", async () => {
+    const { cdpConnect } = await import("./lib.mjs");
+    const b = await cdpConnect(chrome.version.webSocketDebuggerUrl);
+    const { targetInfos } = await b.send("Target.getTargets");
+    const pt = targetInfos.find((t) => t.type === "page" && t.url.includes("/playground/"));
+    const { windowId } = await b.send("Browser.getWindowForTarget", { targetId: pt.targetId });
+    await b.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "minimized" } });
+    await sleep(1000);
+    const timed = async (name, a) => { const t0 = Date.now(); const r = await mcp.callTool({ name, arguments: a }); return { r, ms: Date.now() - t0 }; };
+    const shot = await timed("browser_screenshot", {});
+    expect(shot.ms < 20000 && shot.r.content.some((x) => x.type === "image"), `screenshot: ${shot.ms}ms ${textOf(shot.r)}`);
+    const click = await timed("browser_click", { selector: "#notify" });
+    expect(click.ms < 40000, `click took ${click.ms}ms`);
+    b.close();
+    return `screenshot ${shot.ms}ms; click ${click.ms}ms (${click.r.isError ? `error: ${textOf(click.r).slice(0, 80)}` : "ok"})`;
   });
 } catch (err) {
   console.log(`\nHARNESS ERROR: ${err.stack}`);

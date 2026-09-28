@@ -614,9 +614,19 @@
     return { ok: true, submittedForm: !!form };
   }
 
+  // Resolves after the next rendered frame, or after 1s if Chrome is not
+  // rendering this page (hidden tab or window).
+  function nextFrame() {
+    return new Promise((done) => {
+      const t = setTimeout(() => done({ ok: false }), 1000);
+      requestAnimationFrame(() => { clearTimeout(t); done({ ok: true }); });
+    });
+  }
+
   function pageInfo() {
     return {
       url: location.href, title: document.title, readyState: document.readyState,
+      visibility: document.visibilityState, focused: document.hasFocus(),
       viewport: { width: innerWidth, height: innerHeight, dpr: devicePixelRatio },
       scroll: { x: Math.round(scrollX), y: Math.round(scrollY), height: document.documentElement.scrollHeight, width: document.documentElement.scrollWidth },
     };
@@ -797,7 +807,7 @@
       return { ok: true };
     }
 
-    function handoff({ message, timeoutMs = 300000, who: name }) {
+    function handoff({ message, who: name }) {
       if (name) who = name;
       ensure();
       clearTimeout(idleTimer);
@@ -815,31 +825,47 @@
       card.querySelector(".eyebrow").textContent = `${who} needs your help`;
       card.querySelector("textarea").placeholder = `Optional note for ${who}`;
       root.querySelector(".layer").appendChild(card);
-      requestAnimationFrame(() => card.classList.add("on"));
+      // Force a style flush instead of waiting for requestAnimationFrame, which
+      // never fires while the page is hidden; the card must be there the
+      // moment the user looks.
+      void card.offsetWidth;
+      card.classList.add("on");
       pill.classList.add("on");
       pillText.textContent = "Waiting for you";
-      return new Promise((resolveP) => {
-        const finish = (result) => {
-          clearTimeout(t);
-          card.classList.remove("on");
-          setTimeout(() => card.remove(), 250);
-          pill.classList.remove("on");
-          resolveP(result);
-        };
-        const t = setTimeout(() => finish({ ok: false, reason: "timeout" }), timeoutMs);
-        card.querySelector(".primary").addEventListener("click", () => finish({ ok: true, note: card.querySelector("textarea").value.trim() }));
-        card.querySelector(".secondary").addEventListener("click", () => finish({ ok: false, reason: "cancelled", note: card.querySelector("textarea").value.trim() }));
-        card.querySelector(".primary").focus();
-      });
+      // Returns at once; the service worker polls handoffState(). A long-held
+      // call would be lost on navigation and is slow on a throttled page.
+      handoffAnswer = { status: "waiting" };
+      const finish = (status) => {
+        handoffAnswer = { status, note: card.querySelector("textarea").value.trim() };
+        card.classList.remove("on");
+        setTimeout(() => card.remove(), 250);
+        pill.classList.remove("on");
+      };
+      card.querySelector(".primary").addEventListener("click", () => finish("continue"));
+      card.querySelector(".secondary").addEventListener("click", () => finish("cancelled"));
+      card.querySelector(".primary").focus();
+      return { ok: true, shown: true };
     }
 
-    return { moveTo, click, done, activity, highlight, handoff, setPaused, setVisible };
+    let handoffAnswer = null; // { status: "waiting" | "continue" | "cancelled", note }
+
+    /** Current hand-off answer; null means no card on this page (e.g. it navigated). */
+    function handoffState() { return handoffAnswer; }
+
+    function handoffClose() {
+      root?.querySelector(".card")?.remove();
+      pill?.classList.remove("on");
+      handoffAnswer = null;
+      return { ok: true };
+    }
+
+    return { moveTo, click, done, activity, highlight, handoff, handoffState, handoffClose, setPaused, setVisible };
   })();
 
   globalThis.__periscope = {
     version: 1,
     snapshot, find, getText, target, selectOption, prepareType, readValue, setChecked, fieldKind, waitFor, pageInfo,
-    domClick, domType, domScroll, domSubmit, audit,
+    domClick, domType, domScroll, domSubmit, audit, nextFrame,
     overlay,
   };
 })();

@@ -186,6 +186,7 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
 
 /* ── Chat ───────────────────────────────────────────────────────────────── */
 .messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 16px; scroll-behavior: smooth; }
+.thread { flex: 1 0 auto; display: flex; flex-direction: column; gap: 16px; }
 .msg { max-width: 100%; font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
 .msg.user { align-self: flex-end; max-width: 88%; background: var(--user-bubble); padding: 8px 12px; white-space: pre-wrap; }
 .msg.assistant { align-self: stretch; }

@@ -23,6 +23,7 @@ const DEFAULT_SETTINGS = {
   showCursor: true,
   blockedSites: [], // hostnames the assistant may never touch
   confirmActions: false, // panel Act mode asks before each action
+  bringToFront: true, // bring Chrome forward when its window is hidden and the assistant must act
 };
 
 let workingTabId = null;
@@ -213,6 +214,32 @@ async function useCdp(tabId) {
   }
 }
 
+// Chrome pauses rendering for pages it considers hidden: a background tab, a
+// minimized window, or on macOS a window completely covered by another app.
+// Clicks and hovers then crawl, :hover menus do not open and screenshots stall,
+// so before those actions make sure the page is visible, bringing the window
+// forward unless the user turned that off.
+async function ensureVisible(tab) {
+  const visibility = async () => (await runInPage(tab.id, "pageInfo", {}, { timeoutMs: 3000 }).catch(() => null))?.visibility;
+  if ((await visibility()) !== "hidden") return true;
+  const settings = await getSettings();
+  if (settings.bringToFront === false) return false;
+  if (!tab.active) await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+  // Restoring a minimized window from an extension is not reliable on every OS
+  // (Windows may keep it minimized), so try it, but never depend on it.
+  const win = await chrome.windows.get(tab.windowId).catch(() => null);
+  await chrome.windows.update(tab.windowId, win?.state === "minimized" ? { state: "normal" } : { focused: true }).catch(() => {});
+  for (let i = 0; i < 15; i++) {
+    await sleep(100);
+    if ((await visibility()) === "visible") return true;
+  }
+  return false;
+}
+
+function dialogNote(d) {
+  return `A JavaScript ${d.type} opened: "${d.message}". Call browser_handle_dialog to accept or dismiss it.`;
+}
+
 async function targetOf(tabId, args, verb) {
   const t = await runInPage(tabId, "target", { ref: args.ref, selector: args.selector });
   if (!t?.ok) throw new ToolError(t?.error ?? `Could not find the element to ${verb}.`);
@@ -297,8 +324,9 @@ const tools = {
     }
     if (action === "select") {
       if (args.tabId == null) throw new ToolError("Pass tabId to select a tab.");
+      // Switch tabs inside Chrome only; raising the window would take keyboard
+      // focus away from the user's editor.
       const tab = await chrome.tabs.update(Number(args.tabId), { active: true });
-      await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
       setWorkingTab(tab.id);
       return text(`Working tab is now [${tab.id}] ${tab.title} ${tab.url}.`);
     }
@@ -361,6 +389,7 @@ const tools = {
     const tab = await resolveTab(args);
     assertScriptable(tab);
     setWorkingTab(tab.id);
+    await ensureVisible(tab);
     let point, label;
     if (args.ref || args.selector) {
       const t = await targetOf(tab.id, args, "click");
@@ -373,7 +402,8 @@ const tools = {
     await showCursor(tab.id, point, `${args.button === "right" ? "Right-clicking" : args.doubleClick ? "Double-clicking" : "Clicking"} ${label}`);
     if (await useCdp(tab.id)) {
       await cursorClick(tab.id, point);
-      await cdp.click(tab.id, point.x, point.y, { button: args.button ?? "left", clickCount: args.doubleClick ? 2 : 1, modifiers: cdp.modifierMask(args.modifiers) });
+      const dialog = await cdp.guardDialog(tab.id, () => cdp.click(tab.id, point.x, point.y, { button: args.button ?? "left", clickCount: args.doubleClick ? 2 : 1, modifiers: cdp.modifierMask(args.modifiers) }));
+      if (dialog) { await cursorDone(tab.id); return text(`Clicked ${label}. ${dialogNote(dialog)}`); }
     } else {
       await cursorClick(tab.id, point);
       const r = await runInPage(tab.id, "domClick", { ref: args.ref, selector: args.selector, x: point.x, y: point.y, doubleClick: args.doubleClick });
@@ -389,11 +419,14 @@ const tools = {
     assertScriptable(tab);
     setWorkingTab(tab.id);
     if (typeof args.text !== "string") throw new ToolError("Pass the text to type.");
+    await ensureVisible(tab);
     const t = await typeInto(tab.id, args, args.text, args.clear !== false);
     let after = "";
     if (args.submit) {
-      if (await useCdp(tab.id)) await cdp.pressKey(tab.id, "Enter");
-      else {
+      if (await useCdp(tab.id)) {
+        const dialog = await cdp.guardDialog(tab.id, () => cdp.pressKey(tab.id, "Enter"));
+        if (dialog) { await cursorDone(tab.id); return text(`Typed into ${t.label} and pressed Enter. ${dialogNote(dialog)}`); }
+      } else {
         const r = await runInPage(tab.id, "domSubmit", { ref: t.ref });
         if (!r?.ok) throw new ToolError(`Typed into ${t.label}, but could not submit: ${r?.error ?? "unknown error"}`);
       }
@@ -411,6 +444,7 @@ const tools = {
     setWorkingTab(tab.id);
     const fields = Array.isArray(args.fields) ? args.fields : [];
     if (!fields.length) throw new ToolError("Pass fields: [{ ref or selector, value }].");
+    await ensureVisible(tab);
     const results = [];
     for (const f of fields) {
       const id = f.ref ?? f.selector;
@@ -458,8 +492,10 @@ const tools = {
     assertScriptable(tab);
     if (!args.key) throw new ToolError("Pass a key, e.g. Enter or Control+A.");
     if (!(await useCdp(tab.id))) throw new ToolError("Key presses need chrome.debugger, which is blocked in this browser.");
+    await ensureVisible(tab);
     await runInPage(tab.id, "overlay.activity", `Pressing ${args.key}`).catch(() => {});
-    await cdp.pressKey(tab.id, args.key);
+    const dialog = await cdp.guardDialog(tab.id, () => cdp.pressKey(tab.id, args.key));
+    if (dialog) return text(`Pressed ${args.key}. ${dialogNote(dialog)}`);
     const after = await afterAction(tab.id, tab.url);
     return text(`Pressed ${args.key}.${after ? ` ${after}` : ""}`);
   },
@@ -471,10 +507,14 @@ const tools = {
     if (args.ref || args.selector) { const t = await targetOf(tab.id, args, "hover"); point = t; label = t.label; }
     else if (Number.isFinite(args.x) && Number.isFinite(args.y)) { point = { x: args.x, y: args.y }; label = `(${args.x}, ${args.y})`; }
     else throw new ToolError("Pass a ref, a selector, or x and y.");
+    await ensureVisible(tab);
     await showCursor(tab.id, point, `Hovering ${label}`);
     if (!(await useCdp(tab.id))) throw new ToolError("Hover needs chrome.debugger, which is blocked in this browser.");
     await cdp.mouseMove(tab.id, point.x, point.y);
-    await sleep(300);
+    // :hover styles apply on the next rendered frame; wait for one before
+    // reporting, so a find or snapshot right after sees the opened menu.
+    await runInPage(tab.id, "nextFrame", {}, { timeoutMs: 2000 }).catch(() => {});
+    await sleep(150);
     await cursorDone(tab.id);
     return text(`Hovering over ${label}. Take a snapshot to see what appeared.`);
   },
@@ -486,6 +526,7 @@ const tools = {
     const to = await runInPage(tab.id, "target", { ref: args.toRef, selector: args.toSelector, scroll: false });
     if (!to?.ok) throw new ToolError(to?.error ?? "Drop target not found.");
     if (!(await useCdp(tab.id))) throw new ToolError("Drag needs chrome.debugger, which is blocked in this browser.");
+    await ensureVisible(tab);
     await showCursor(tab.id, from, `Dragging ${from.label}`);
     await cursorClick(tab.id, from);
     const moving = cdp.drag(tab.id, from, to);
@@ -511,6 +552,7 @@ const tools = {
     const cx = Math.round(info.viewport.width / 2), cy = Math.round(info.viewport.height / 2);
     let after;
     if (await useCdp(tab.id)) {
+      await ensureVisible(tab);
       await cdp.wheel(tab.id, cx, cy, dx, dy);
       await sleep(300);
       after = await runInPage(tab.id, "pageInfo");
@@ -527,6 +569,7 @@ const tools = {
     const tab = await resolveTab(args);
     let data, mime = "image/jpeg", note = "";
     const scriptable = !RESTRICTED.test(tab.url || "") && !STORE.test(tab.url || "");
+    const visible = scriptable ? await ensureVisible(tab) : tab.active;
     if (scriptable) await runInPage(tab.id, "overlay.setVisible", false, { timeoutMs: 2000 }).catch(() => {});
     try {
       if (args.ref || args.selector) {
@@ -540,14 +583,22 @@ const tools = {
         if (!(await useCdp(tab.id))) throw new ToolError("Full-page screenshots need chrome.debugger, which is blocked in this browser.");
         data = await cdp.screenshot(tab.id, { fullPage: true });
         note = "Full-page screenshot.";
-      } else if (tab.active) {
-        const url = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 80 });
-        data = url.split(",")[1];
+      } else {
+        // captureVisibleTab needs no debugger but stalls while the window is
+        // hidden; CDP can capture a hidden or background tab.
+        if (visible && (await chrome.tabs.get(tab.id).catch(() => tab)).active) {
+          const url = await Promise.race([
+            chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 80 }).catch(() => null),
+            sleep(5000).then(() => null),
+          ]);
+          if (url) data = url.split(",")[1];
+        }
+        if (!data) {
+          if (!(await useCdp(tab.id))) throw new ToolError("Chrome's window is hidden or the tab is in the background, and chrome.debugger is blocked here, so Periscope cannot take the screenshot. Bring Chrome to the front and try again.");
+          data = await cdp.screenshot(tab.id, { hidden: !visible });
+        }
         note = "Screenshot of the visible part of the page.";
-      } else if (await useCdp(tab.id)) {
-        data = await cdp.screenshot(tab.id);
-        note = "Screenshot of the visible part of the page (tab is in the background).";
-      } else throw new ToolError("The tab is in the background and chrome.debugger is blocked; select the tab first.");
+      }
     } finally {
       if (scriptable) runInPage(tab.id, "overlay.setVisible", true, { timeoutMs: 2000 }).catch(() => {});
     }
@@ -660,12 +711,13 @@ const tools = {
     const tab = await resolveTab(args);
     assertScriptable(tab);
     if (!(await useCdp(tab.id))) throw new ToolError("Viewport emulation needs chrome.debugger, which is blocked in this browser.");
+    await ensureVisible(tab);
     const presets = { mobile: [390, 844, true], tablet: [820, 1180, true], desktop: [1440, 900, false] };
-    // Wait until the page has actually re-laid out, so the next tool's
+    // Wait (briefly) until the page has re-laid out, so the next tool's
     // coordinates are computed against the new viewport.
     const settle = async (want) => {
       for (let i = 0; i < 20; i++) {
-        const info = await runInPage(tab.id, "pageInfo").catch(() => null);
+        const info = await runInPage(tab.id, "pageInfo", {}, { timeoutMs: 2000 }).catch(() => null);
         if (info && want(info)) return;
         await sleep(50);
       }
@@ -715,6 +767,7 @@ const tools = {
   async browser_highlight(args) {
     const tab = await resolveTab(args);
     assertScriptable(tab);
+    await ensureVisible(tab);
     const t = await runInPage(tab.id, "target", { ref: args.ref, selector: args.selector });
     if (!t?.ok) throw new ToolError(t?.error);
     await runInPage(tab.id, "overlay.highlight", { rect: t.rect, text: args.label ?? t.label, durationMs: clampNum(args.durationMs, 500, 30000, 4000) });
@@ -724,25 +777,39 @@ const tools = {
   async browser_handoff(args) {
     const tab = await resolveTab(args);
     assertScriptable(tab);
+    // The user has to see this, so bring the tab forward whatever the setting.
     await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
     await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
     const timeoutMs = clampNum(args.timeoutMs, 5000, 600000, 300000);
     const deadline = Date.now() + timeoutMs;
     notifyActivity({ kind: "handoff", message: args.message, tabId: tab.id });
-    // The user may navigate (e.g. a login redirect); put the card back each time.
+    // Show the card, then poll for the answer. The user may navigate (a login
+    // redirect, say); when the card is gone from the page, put it back.
+    // A page that never finishes loading must not keep the card from showing.
+    const who = (await getBrand()).assistant;
+    let shownOnce = false;
     while (Date.now() < deadline) {
       try {
-        await waitForLoad(tab.id, deadline - Date.now());
-        const r = await runInPage(tab.id, "overlay.handoff", { message: args.message, timeoutMs: deadline - Date.now(), who: (await getBrand()).assistant }, { timeoutMs: deadline - Date.now() + 2000 });
-        if (r?.ok) return text(`The user clicked Continue.${r.note ? ` Their note: "${r.note}"` : ""}`);
-        if (r?.reason === "cancelled") throw new ToolError(`The user cancelled.${r.note ? ` Their note: "${r.note}"` : ""}`);
-        break;
+        const state = await runInPage(tab.id, "overlay.handoffState", {}, { timeoutMs: 3000 });
+        if (!state) {
+          await waitForLoad(tab.id, Math.min(5000, deadline - Date.now()));
+          await runInPage(tab.id, "overlay.handoff", { message: args.message, who }, { timeoutMs: 5000 });
+          shownOnce = true;
+        } else if (state.status === "continue") {
+          await runInPage(tab.id, "overlay.handoffClose", {}, { timeoutMs: 2000 }).catch(() => {});
+          return text(`The user clicked Continue.${state.note ? ` Their note: "${state.note}"` : ""}`);
+        } else if (state.status === "cancelled") {
+          await runInPage(tab.id, "overlay.handoffClose", {}, { timeoutMs: 2000 }).catch(() => {});
+          throw new ToolError(`The user cancelled.${state.note ? ` Their note: "${state.note}"` : ""}`);
+        }
       } catch (err) {
-        if (err instanceof ToolError && !/navigated|did not respond/.test(err.message)) throw err;
-        await sleep(500);
+        if (err instanceof ToolError && /cancelled/.test(err.message)) throw err;
+        // Navigation in progress or a slow page: try again on the next tick.
       }
+      await sleep(500);
     }
-    throw new ToolError("The user did not respond in time.");
+    await runInPage(tab.id, "overlay.handoffClose", {}, { timeoutMs: 2000 }).catch(() => {});
+    throw new ToolError(shownOnce ? "The user did not respond in time." : "Periscope could not show the hand-off card on this page.");
   },
 };
 
@@ -823,7 +890,10 @@ export async function callTool(name, args = {}, source = "ide") {
     }
     result = await fn(args ?? {}, settings ?? (await getSettings()));
   } catch (err) {
-    result = fail(err instanceof ToolError ? err.message : `Periscope error in ${name}: ${err.message}`);
+    result = fail(err instanceof ToolError ? err.message
+      : err instanceof cdp.CdpTimeout
+        ? `${err.message}. Chrome pauses pages whose window is minimized or completely covered by another app. Bring Chrome to the front (or turn on "Bring Chrome to the front" in Periscope settings) and try again.`
+        : `Periscope error in ${name}: ${err.message}`);
   }
   entry.ok = !result.isError;
   entry.ms = Date.now() - started;

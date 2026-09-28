@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-// Stand-in for the Bob Shell CLI in tests. Supports `bob --version` and
-// `bob -o stream-json` with the prompt on stdin, streaming like the real CLI.
+// Stand-in for the Bob Shell 2.x CLI in tests: `bob --version` and
+// `bob run -f stream-json` with the prompt on stdin, producing the same kind of
+// event stream (echoed user message, streamed assistant messages, a result).
+// Options Bob Shell 2 removed are rejected the way it rejects them.
 //
 // Replies:
 //   - Act-mode prompts ("Your JSON:"): the Nth entry of the JSON array in
@@ -9,12 +11,19 @@
 //   - Anything else: the Markdown in $PERISCOPE_MOCK_ANSWER, or a short default.
 import fs from "node:fs";
 
-if (process.argv.includes("--version")) { console.log("bob 0.0.0-mock"); process.exit(0); }
+const argv = process.argv.slice(2);
+if (argv.includes("--version") || argv.includes("-v")) { console.log("2.0.5-mock"); process.exit(0); }
+const removed = argv.find((a) => ["-o", "--chat-mode", "--approval-mode", "--hide-intermediary-output"].includes(a));
+if (removed || argv[0] !== "run" || !argv.includes("stream-json")) {
+  console.error(`error: Invalid argument — unknown option '${removed ?? argv[0] ?? ""}'`);
+  process.exit(1);
+}
 
 let prompt = "";
 process.stdin.on("data", (d) => { prompt += d; });
 process.stdin.on("end", async () => {
-  const say = (content) => process.stdout.write(`${JSON.stringify({ type: "message", role: "assistant", delta: true, content })}\n`);
+  const out = (o) => process.stdout.write(`${JSON.stringify({ timestamp: new Date().toISOString(), ...o })}\n`);
+  out({ type: "message", role: "user", content: prompt.slice(0, 200) });
   let reply;
   if (prompt.includes("Your JSON:") && process.env.PERISCOPE_MOCK_PLAN) {
     const plan = JSON.parse(fs.readFileSync(process.env.PERISCOPE_MOCK_PLAN, "utf8"));
@@ -32,6 +41,11 @@ process.stdin.on("end", async () => {
   } else {
     reply = prompt.match(/MOCK_REPLY:(.*)/)?.[1]?.trim() ?? `Mock Bob here. I read ${prompt.length} characters of context.`;
   }
-  for (const piece of reply.match(/[\s\S]{1,12}/g) ?? []) { say(piece); await new Promise((r) => setTimeout(r, 12)); }
+  out({ type: "message", role: "assistant", content: "<thinking>planning the answer</thinking>", delta: true });
+  for (const piece of reply.match(/[\s\S]{1,12}/g) ?? []) {
+    out({ type: "message", role: "assistant", content: piece, delta: true });
+    await new Promise((r) => setTimeout(r, 12));
+  }
+  out({ type: "result", status: "success", stats: {} });
   process.exit(0);
 });

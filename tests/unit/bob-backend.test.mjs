@@ -1,0 +1,72 @@
+// Bob Shell 2.x backend: invocation and stream-json parsing.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const require = createRequire(import.meta.url);
+const bob = require(path.join(REPO, "native-host", "backends", "bob.js"));
+const { versionAtLeast } = require(path.join(REPO, "native-host", "chat.js"));
+
+function feed(lines) {
+  let text = "";
+  let error = null;
+  const p = bob.parser((t) => { text += t; }, (e) => { error = e; });
+  for (const l of lines) p.line(JSON.stringify(l));
+  return { text, error };
+}
+
+test("invocation uses the Bob Shell 2 headless command, prompt on stdin", () => {
+  const { args, stdin } = bob.invocation("PROMPT");
+  assert.deepEqual(args.slice(0, 3), ["run", "-f", "stream-json"]);
+  assert.equal(stdin, "PROMPT");
+  for (const removed of ["-o", "--chat-mode", "--approval-mode", "--hide-intermediary-output", "-p"]) {
+    assert.ok(!args.includes(removed), `${removed} does not exist in Bob Shell 2`);
+  }
+});
+
+test("streams assistant message content, skipping the echoed prompt and thinking", () => {
+  const r = feed([
+    { type: "message", role: "user", content: "What is this page?" },
+    { type: "message", role: "assistant", content: "<thinking>let me look", delta: true },
+    { type: "message", role: "assistant", content: " closer</thinking>", delta: true },
+    { type: "message", role: "assistant", content: "It is ", delta: true },
+    { type: "message", role: "assistant", content: "a demo.", delta: true },
+    { type: "result", status: "success" },
+  ]);
+  assert.equal(r.text, "It is a demo.");
+  assert.equal(r.error, null);
+});
+
+test("uses the attempt_completion result when nothing was streamed", () => {
+  const r = feed([
+    { type: "message", role: "user", content: "q" },
+    { type: "tool_use", tool_id: "t1", tool_name: "attempt_completion", parameters: {} },
+    { type: "tool_result", tool_id: "t1", status: "success", output: "Final answer." },
+    { type: "result", status: "success" },
+  ]);
+  assert.equal(r.text, "Final answer.");
+});
+
+test("uses the final result event when it is the only place the answer is", () => {
+  assert.equal(feed([{ type: "result", subtype: "success", result: "Only here." }]).text, "Only here.");
+});
+
+test("reports error results", () => {
+  assert.match(feed([{ type: "result", status: "error", error: "Invalid or expired API key" }]).error, /expired/);
+  assert.match(feed([{ type: "error", message: "boom" }]).error, /boom/);
+});
+
+test("expired sign-in is recognised and explained", () => {
+  assert.ok(bob.authError.test("Error: Request Failed. Invalid or expired API key."));
+  assert.match(bob.authHelp, /run `bob` once/i);
+});
+
+test("version check refuses Bob Shell 1.x", () => {
+  assert.equal(bob.minVersion, "2.0.0");
+  assert.equal(versionAtLeast("2.0.5", bob.minVersion), true);
+  assert.equal(versionAtLeast("2.0.5\ncommit: 2dc180906", bob.minVersion), true);
+  assert.equal(versionAtLeast("1.0.0", bob.minVersion), false);
+});

@@ -132,6 +132,11 @@ export function askChat(prompt, handlers) {
   return id;
 }
 
+/** Append a line to the helper's log (~/.periscope/host.log), for diagnosis. */
+export function log(text) {
+  try { port?.postMessage({ type: "LOG", text: String(text).slice(0, 500) }); } catch {}
+}
+
 export function abortChat(id) {
   if (id == null) return;
   try { port?.postMessage({ id, type: "abort" }); } catch {}

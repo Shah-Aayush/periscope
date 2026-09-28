@@ -30,7 +30,7 @@ const state = {
   windowId: null,
   view: "chat",
   mode: "ask",
-  messages: [], // { role: "user"|"assistant", text, kind?: "agent", steps? }
+  threads: new Map(), // tabId -> { tabId, messages: [{ role, text, steps? }], el }
   busy: null, // { abort: AbortController }
   logs: { tabId: null, console: [], network: [] },
   consoleFilter: "all",
@@ -129,6 +129,8 @@ function onMessage(msg) {
     case "active_tab":
       if (msg.windowId === state.windowId) refreshTab();
       return;
+    case "tab_closed":
+      dropThread(msg.tabId); return;
     case "pending_ask":
       consumePendingAsk(); return;
     case "tool_result": {
@@ -178,7 +180,7 @@ function applyNames() {
   for (const el of $$("[data-t-title]")) el.title = fill(el.dataset.tTitle);
   $("#brand-for").textContent = P.tagline;
   setMode(state.mode);
-  if (!state.messages.length) renderWelcomeIfEmpty();
+  if (state.tab) renderWelcomeIfEmpty();
 }
 
 // ── Icons ────────────────────────────────────────────────────────────────────
@@ -205,7 +207,42 @@ async function refreshTab() {
     state.logs = { tabId: tab.id, console: [], network: [] };
     send({ type: "get_logs", tabId: tab.id });
   }
-  renderWelcomeIfEmpty();
+  showThread(cur());
+}
+
+// ── Conversations: one per tab ───────────────────────────────────────────────
+
+function thread(tabId) {
+  const id = tabId ?? 0;
+  let th = state.threads.get(id);
+  if (!th) {
+    const el = document.createElement("div");
+    el.className = "thread";
+    el.dataset.tab = id;
+    el.hidden = true;
+    $("#messages").appendChild(el);
+    th = { tabId: id, messages: [], el };
+    state.threads.set(id, th);
+  }
+  return th;
+}
+
+function cur() { return thread(state.tab?.id); }
+
+function threadOf(node) { return state.threads.get(Number(node.closest(".thread")?.dataset.tab)) ?? cur(); }
+
+function showThread(th) {
+  for (const t of state.threads.values()) t.el.hidden = t !== th;
+  renderWelcomeIfEmpty(th);
+  scrollDown();
+}
+
+function dropThread(tabId) {
+  const th = state.threads.get(tabId);
+  if (!th) return;
+  th.el.remove();
+  state.threads.delete(tabId);
+  persist();
 }
 
 // ── Status & banners ─────────────────────────────────────────────────────────
@@ -284,10 +321,10 @@ const SUGGESTIONS = [
   { icon: "flow", title: "Test the main flow", sub: "Click through and report", prompt: "Try the main user flow on this page like a tester would, then report what worked and what did not.", mode: "act" },
 ];
 
-function renderWelcomeIfEmpty() {
-  if (state.messages.length) return;
+function renderWelcomeIfEmpty(th = cur()) {
+  if (th.messages.length) return;
   const onPage = state.tab && /^https?:|^file:/.test(state.tab.url ?? "");
-  $("#messages").innerHTML = `<div class="welcome">
+  th.el.innerHTML = `<div class="welcome">
     <div class="welcome-hero"><img src="${AVATAR}" alt=""><div><h1>Hi, I'm ${esc(state.profile.assistant)}.</h1></div></div>
     <p>${onPage ? "I can read this page, answer questions about it, and do things in it for you." : "Open any web page and I can read it, answer questions, and do things in it for you."}
     <strong>Ask</strong> to get answers. <strong>Act</strong> to let me click and type, with a visible cursor.</p>
@@ -301,9 +338,14 @@ $("#messages").addEventListener("click", async (e) => {
   const copy = e.target.closest("[data-copy]");
   if (copy) { const code = copy.parentElement.querySelector("code").textContent; await navigator.clipboard.writeText(code); flash(copy, "Copied"); return; }
   const copyMsg = e.target.closest("[data-copy-msg]");
-  if (copyMsg) { const m = state.messages[+copyMsg.dataset.copyMsg]; await navigator.clipboard.writeText(m?.text ?? ""); flash(copyMsg, "Copied"); return; }
+  if (copyMsg) { const m = threadOf(copyMsg).messages[+copyMsg.dataset.copyMsg]; await navigator.clipboard.writeText(m?.text ?? ""); flash(copyMsg, "Copied"); return; }
   const retry = e.target.closest("[data-retry]");
-  if (retry) { const last = [...state.messages].reverse().find((m) => m.role === "user"); if (last) { state.messages.pop(); submit(last.text, { resend: true }); } return; }
+  if (retry) {
+    const th = threadOf(retry);
+    const last = [...th.messages].reverse().find((m) => m.role === "user");
+    if (last) { th.messages.pop(); th.el.lastElementChild?.remove(); submit(last.text, { resend: true }); }
+    return;
+  }
   const confirmBtn = e.target.closest("[data-confirm]");
   if (confirmBtn) { confirmResolver?.(confirmBtn.dataset.confirm === "yes"); confirmResolver = null; confirmBtn.closest(".confirm").remove(); }
 });
@@ -317,16 +359,16 @@ function setMode(mode) {
 }
 $$(".switcher [data-mode]").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
 
-function addMessage(m) {
-  if (!state.messages.length) $("#messages").innerHTML = "";
-  state.messages.push(m);
-  const idx = state.messages.length - 1;
+function addMessage(m, th = cur()) {
+  if (!th.messages.length) th.el.innerHTML = "";
+  th.messages.push(m);
+  const idx = th.messages.length - 1;
   const el = document.createElement("div");
   el.className = `msg ${m.role}`;
   el.dataset.idx = idx;
   if (m.role === "user") el.textContent = m.text;
   else el.innerHTML = `<div class="who"><img src="${AVATAR}" alt="">${esc(state.profile.assistant)}</div><div class="body"></div><div class="actions"><button type="button" data-copy-msg="${idx}">${icon("copy", 12)}Copy</button></div>`;
-  $("#messages").appendChild(el);
+  th.el.appendChild(el);
   scrollDown();
   persist();
   return el;
@@ -334,8 +376,9 @@ function addMessage(m) {
 
 function scrollDown() { const m = $("#messages"); m.scrollTop = m.scrollHeight; }
 
-function setBusy(controller) {
+function setBusy(controller, th = null) {
   state.busy = controller;
+  state.busyThread = controller ? th : null;
   $("#send").hidden = !!controller;
   $("#stop").hidden = !controller;
   renderStatus();
@@ -343,16 +386,25 @@ function setBusy(controller) {
 
 $("#stop").addEventListener("click", () => state.busy?.abort());
 
+// Conversations survive closing and reopening the panel (session storage).
 function persist() {
-  const slim = state.messages.slice(-40).map((m) => ({ role: m.role, text: m.text, steps: m.steps }));
-  chrome.storage.session.set({ slChat: slim }).catch(() => {});
+  const all = {};
+  for (const th of [...state.threads.values()].slice(-20)) {
+    if (th.messages.length) all[th.tabId] = th.messages.slice(-40).map((m) => ({ role: m.role, text: m.text, steps: m.steps }));
+  }
+  chrome.storage.session.set({ periscopeThreads: all }).catch(() => {});
 }
 
 async function restore() {
-  const r = await chrome.storage.session.get("slChat").catch(() => ({}));
-  for (const m of r.slChat ?? []) {
-    const el = addMessage({ ...m });
-    if (m.role === "assistant") renderReplyBody(el, m);
+  const r = await chrome.storage.session.get("periscopeThreads").catch(() => ({}));
+  const open = new Set((await chrome.tabs.query({})).map((t) => t.id));
+  for (const [tabId, msgs] of Object.entries(r.periscopeThreads ?? {})) {
+    if (!open.has(Number(tabId))) continue;
+    const th = thread(Number(tabId));
+    for (const m of msgs) {
+      const el = addMessage({ ...m }, th);
+      if (m.role === "assistant") renderReplyBody(el, m);
+    }
   }
 }
 
@@ -379,11 +431,12 @@ function autosize() {
 }
 
 $("#new-chat").addEventListener("click", () => {
-  state.busy?.abort();
-  state.messages = [];
+  const th = cur();
+  if (state.busy && state.busyThread === th) state.busy.abort();
+  th.messages = [];
+  th.el.innerHTML = "";
   persist();
-  $("#messages").innerHTML = "";
-  renderWelcomeIfEmpty();
+  renderWelcomeIfEmpty(th);
   showView("chat");
 });
 
@@ -417,23 +470,24 @@ async function pageContext({ audit = false } = {}) {
   return parts.join("\n\n");
 }
 
-function conversationSoFar() {
-  const turns = state.messages.slice(0, -1).slice(-10).filter((m) => m.text);
+function conversationSoFar(th) {
+  const turns = th.messages.slice(0, -2).slice(-10).filter((m) => m.text);
   return turns.map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.text.slice(0, 1500)}`).join("\n");
 }
 
 async function runAsk(text, { audit = false, extraContext = "" } = {}) {
+  const th = cur(); // the answer stays in this tab's conversation
   const controller = new AbortController();
-  setBusy(controller);
+  setBusy(controller, th);
   const m = { role: "assistant", text: "" };
-  const el = addMessage(m);
+  const el = addMessage(m, th);
   const body = el.querySelector(".body");
   body.innerHTML = `<span class="thinking"><span class="loader"></span><span>Reading the page</span></span>`;
   try {
     const ctx = await pageContext({ audit });
     if (controller.signal.aborted) throw new DOMException("Stopped", "AbortError");
     body.querySelector(".thinking span:last-child").textContent = `${state.profile.assistant} is thinking`;
-    const history = conversationSoFar();
+    const history = conversationSoFar(th);
     const prompt = [
       `You are ${state.profile.assistant === "Periscope" ? "an AI assistant" : state.profile.assistant}, helping the user in the Periscope side panel of their Chrome browser.`,
       "Answer from the page context below. Be concise and direct, use Markdown, and quote the page when it helps.",
@@ -470,10 +524,11 @@ async function runAsk(text, { audit = false, extraContext = "" } = {}) {
 let confirmResolver = null;
 
 async function runAct(task) {
+  const th = cur();
   const controller = new AbortController();
-  setBusy(controller);
+  setBusy(controller, th);
   const m = { role: "assistant", text: "", steps: [] };
-  const el = addMessage(m);
+  const el = addMessage(m, th);
   const body = el.querySelector(".body");
   const tabId = state.tab?.id;
   let agentTab = tabId;
@@ -731,6 +786,7 @@ function renderSettings() {
   $("#set-confirm").checked = !!s.confirmActions;
   $("#set-cursor").checked = s.showCursor !== false;
   $("#set-scripts").checked = s.allowScripts !== false;
+  $("#set-front").checked = s.bringToFront !== false;
   $("#blocked-list").innerHTML = (s.blockedSites ?? []).map((h) => `<li>${esc(h)}<button type="button" data-unblock="${esc(h)}" aria-label="Unblock ${esc(h)}">${icon("close", 12)}</button></li>`).join("");
   const c = state.credit;
   const credit = c?.text ? ` · ${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.text)}</a>` : esc(c.text)}.` : "";
@@ -742,6 +798,7 @@ $$('input[name="ideAccess"]').forEach((r) => r.addEventListener("change", () => 
 $("#set-confirm").addEventListener("change", (e) => saveSetting({ confirmActions: e.target.checked }));
 $("#set-cursor").addEventListener("change", (e) => saveSetting({ showCursor: e.target.checked }));
 $("#set-scripts").addEventListener("change", (e) => saveSetting({ allowScripts: e.target.checked }));
+$("#set-front").addEventListener("change", (e) => saveSetting({ bringToFront: e.target.checked }));
 function addBlocked(host) {
   host = String(host ?? "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
   if (!host) return;
