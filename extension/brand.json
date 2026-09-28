@@ -1,0 +1,29 @@
+{
+  "product": "Periscope",
+  "tagline": "",
+  "assistant": "Periscope",
+  "agent": "your AI agent",
+  "agentShort": "Agent",
+  "mcpName": "periscope",
+  "chatBackends": [
+    "claude",
+    "codex",
+    "gemini",
+    "bob",
+    "llm",
+    "ollama"
+  ],
+  "mcpClients": [
+    "claude-code",
+    "cursor",
+    "vscode",
+    "claude-desktop",
+    "windsurf",
+    "gemini-cli",
+    "bob-ide"
+  ],
+  "credit": {
+    "text": "Grew out of BobBar by Kunal Singh",
+    "url": ""
+  }
+}

@@ -1,0 +1,80 @@
+# Architecture
+
+Periscope has four parts. Only the extension does real work; the others move messages.
+
+```
+ MCP client (IDE agent)               Side panel (extension page)
+        | stdio, JSON-RPC, one message per line        |
+   mcp-server/index.js                                 | chrome.runtime port "periscope-panel"
+        | local socket, newline-delimited JSON         |
+   native-host/host.js  <---- Chrome native messaging ---->  extension service worker
+        |                                                     |  bg/tools.js   all browser tools
+        +-- runs the chat CLI (chat.js, backends/)            |  bg/cdp.js     real input, screenshots
+                                                              |  bg/capture.js console + network
+                                                              |  bg/native.js  helper connection
+                                                              v
+                                                   content-agent.js in each page
+                                                   (refs, snapshot, cursor overlay)
+```
+
+## MCP server (`mcp-server/`)
+
+- Speaks MCP over stdio: one JSON-RPC message per line, as the spec requires. (Getting this wrong, for example with LSP-style `Content-Length` headers, makes clients show the server as disconnected with no tools.)
+- The tool list lives in `mcp-server/tools.js` so `tools/list` answers even when Chrome is closed. A unit test checks it matches the tools the extension implements.
+- Each `tools/call` is forwarded to the helper as `{ id, type: "call", name, args, timeoutMs }` and the result is passed back unchanged. If the helper is not reachable within 4 seconds the call returns an error that tells the user to run `setup.mjs --doctor`.
+- Exits when its parent (the MCP client) exits, even if stdin EOF is never delivered (a known Windows behaviour).
+- No dependencies: it runs straight from a clone.
+
+## Native host (`native-host/host.js`)
+
+- Chrome starts it when the extension calls `chrome.runtime.connectNative("dev.periscope.host")`, and it lives exactly as long as that connection.
+- Owns the bridge socket. The path comes from `shared/bridge-path.js`, derived from the OS user account so the helper (started by Chrome) and the MCP server (started by the IDE) always agree even with different environments:
+  - macOS/Linux: `~/.periscope/bridge.sock`, mode 0600
+  - Windows: `\\.\pipe\periscope-<user>`
+- Several helpers can run at once (for example one per Chrome profile). The first one owns the socket; the others retry every 3 seconds and take over when it exits. A leftover socket file from a crash is detected by trying to connect to it.
+- Pure relay for tool calls: `BRIDGE_CALL` to the extension, `BRIDGE_RESULT` back, with a per-call timeout.
+- Runs the chat CLI for the panel (`chat.js`). Each file in `backends/` describes one CLI: where to find it, how to pass the prompt, and how to read its output (Claude Code and Bob Shell stream JSON events, Codex emits JSON lines, Gemini one JSON object, `llm` and Ollama plain text). Output is forwarded as `chunk` / `done` / `error`. The readiness check runs `<cli> --version`, so opening the panel never spends a model call. A prompt is never passed as a command-line argument through a shell.
+- Logs to `~/.periscope/host.log` (Chrome discards a native host's stderr).
+
+## Extension
+
+### Service worker
+
+- `bg/native.js` keeps one native port open. An open native port keeps an MV3 service worker alive (Chrome 105+), so the bridge stays up while Chrome runs. It reconnects with backoff (1s to 30s) and publishes its state so the panel can show exactly what is wrong.
+- `bg/tools.js` implements every tool once. MCP calls arrive with `source: "ide"`, panel calls with `source: "panel"`; access rules (pause, agent access level, blocked sites) are checked in one place, and every call is recorded in the activity log.
+- The "working tab" is the tab the last tool used, falling back to the active tab of the focused window. It survives service worker restarts via `chrome.storage.session`.
+
+### Page runtime (`content-agent.js`)
+
+Runs in the extension's isolated world, so page scripts cannot see or tamper with it. It exposes `globalThis.__periscope`, which the service worker calls with `chrome.scripting.executeScript`. Tabs opened before the extension was installed get it injected on first use.
+
+- **Refs.** Every element in a snapshot gets a ref (`e12`). The same element keeps the same ref for the life of the document and a ref never points at a different element (a `WeakRef` map plus a reverse `WeakMap`). Refs die when the page navigates.
+- **Snapshot.** A walk over the DOM, open shadow roots and same-origin iframes that computes role, accessible name, value and state, similar to an accessibility tree. `filter: "interactive"` gives a flat list of controls only.
+- **Targeting.** A ref or selector is scrolled into view and turned into a viewport point, and the point is hit-tested. If something else would receive the click (a cookie banner, a modal) the tool fails with a clear message instead of clicking the wrong thing.
+- **Overlay.** The cursor, the activity glow, the Stop banner, highlights and the hand-off card live in one closed shadow root with `pointer-events: none`, so they never intercept a click. All animations are opacity and transform only; animating box-shadow repainted the whole viewport every frame and slowed pages down badly on machines without a GPU.
+
+### Input and screenshots (`bg/cdp.js`)
+
+Clicks, typing, keys, hover, drag and wheel scrolling go through `chrome.debugger` (`Input.dispatch*`), so pages receive trusted events exactly like real ones. Visible-area screenshots of the active tab use `captureVisibleTab`, which needs no debugger; full-page, element and background-tab screenshots use CDP. If an enterprise policy blocks `chrome.debugger`, clicks and typing fall back to DOM events.
+
+### Capture (`bg/capture.js`)
+
+- Console: `content-main.js` runs in the page's own world at `document_start`, wraps `console.*` and listens for uncaught errors and rejections. Entries go to the service worker in small batches and are scrubbed on arrival.
+- Network: `chrome.webRequest` observes every request of every tab without a debugger, from page load. Response bodies are only available for requests made while the debugger is attached to that tab, which happens on the first Periscope action in it.
+
+### Redaction (`security.js`)
+
+One module, loaded both as a content script and by the service worker. Page text, console text, URLs, headers and bodies are scrubbed before they reach an MCP client or a chat prompt.
+
+## Side panel (`sidebar.html`, `panel/`)
+
+- One port to the service worker for chat streaming, tool calls and live console/network/activity events.
+- **Ask**: reads the page (`browser_get_text`), adds recent console errors and failed requests, and streams the chat CLI's answer as Markdown (`panel/markdown.js` escapes everything first).
+- **Act**: `panel/agent.js` loops observe (interactive snapshot) -> the model picks one JSON action -> run it through the same tools -> repeat, with loop detection and optional confirmation before each action.
+- Carbon Design System g10/g100 tokens, IBM Plex (bundled), Carbon icons (generated into `panel/icons.js`).
+
+## Setup (`scripts/setup.mjs`)
+
+Setup picks the chat CLI (`--chat`), registers the MCP server with the clients it finds (`scripts/clients/`, one file per client, or `--clients`), and records both in `~/.periscope/config.json`. Display names come from `extension/brand.json`.
+
+The manifest carries a public `key`, so the unpacked extension ID is the same on every machine (`shared/extension-id.json`). Setup can therefore write the native host manifest without asking for an ID. It writes a small launcher (`~/.periscope/periscope-host.sh` or `.cmd`) with the absolute Node path, because Chrome starts native hosts with a minimal `PATH`.

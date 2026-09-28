@@ -1,0 +1,256 @@
+# Periscope
+
+**Give any AI agent eyes and hands in your own Chrome.**
+
+Periscope connects your AI tools to the browser you already use, with your tabs and your logins. It has two halves. An MCP server lets any MCP client (Claude Code, Cursor, VS Code, Claude Desktop, Windsurf, Gemini CLI, IBM Bob IDE and others) open pages, click, type, read the console and check network calls in your real browser. A side panel in Chrome lets you chat about any page and have it act for you, answered by whichever AI CLI you already have installed.
+
+![Periscope filling in a form while the side panel shows each step](docs/images/hero.png)
+
+![Demo: asking about a page, acting on it, a coding agent debugging a failed call, handing off to the user, and stopping](docs/images/demo.gif)
+
+---
+
+## What you can do with it
+
+**In the browser (side panel)**
+
+- **Ask** about any page: "Summarize this", "What does this error mean?", "Compare these two plans".
+- **Act**: say what you want done and Periscope does it on the page, step by step, with a visible cursor. "Fill this form with test data", "Create a ticket for the VPN outage", "Find the export button and download the CSV".
+- **Debug**: Periscope records the page's console and network from the moment it loads. Click **Ask** on a failed request and get the root cause.
+- Right-click anything and ask about that element or the selected text.
+
+**From your AI agent (over MCP)**
+
+Try prompts like these in a coding agent:
+
+- "Open localhost:3000, sign up with a test user, and tell me what breaks."
+- "The save button does nothing. Find out why." The agent clicks it, reads the console error and the failing API call, and goes to fix the code.
+- "Check the checkout page at mobile width and screenshot anything that overflows."
+- "After your fix, reload and prove the error is gone."
+
+Your agent sees what you see, in your real browser, so it can test behind your SSO login without you pasting cookies or tokens anywhere.
+
+---
+
+## Why not just use a browser MCP server?
+
+Plenty of MCP servers can drive a browser. Periscope is built for working *with* a person, in *their* browser:
+
+| | Typical browser MCP server | Periscope |
+|---|---|---|
+| Which browser | Usually starts a separate, empty browser | Your everyday Chrome, with your tabs and logins |
+| Logins, SSO, MFA | You script the login, or it cannot get past it | Already signed in; for MFA or a CAPTCHA the agent asks you to take over (`browser_handoff`) and waits |
+| Seeing what the AI does | Often headless or in another window | A blue cursor moves to each target and labels the action; a banner shows an agent is working |
+| Stopping it | Kill the process | **Stop** button on the page, **Pause** in the panel, per-site blocking, read-only mode for agents |
+| Console and network | From when the tool attached | Recorded from page load, even when no agent is connected, so errors that already happened are there |
+| API debugging | Status codes | Headers and response bodies, with tokens, cookies and API keys redacted |
+| Chat in the browser | No | Side panel chat and agent, powered by an AI CLI you already have, no extra API keys |
+| Page health check | No | `browser_audit`: layout overflow, clipped text, broken images, unlabeled controls, errors, failed calls |
+| Setup | Varies | One command, fixed extension ID, built-in `--doctor` |
+
+---
+
+## Set it up (about 2 minutes)
+
+You need:
+
+- **Google Chrome**, or Edge, Brave or Chromium.
+- **Node.js 18+**.
+- Optionally, one supported AI CLI for the side panel chat (see [Works with](#works-with)). Control from MCP clients works without one.
+
+**1. Get the code and run setup**
+
+```bash
+git clone https://github.com/Shah-Aayush/periscope.git periscope
+cd periscope
+node scripts/setup.mjs
+```
+
+This registers the small helper that links Chrome to your tools. It adds Periscope to every MCP client it finds installed, and picks a chat CLI for the side panel. It is safe to run again.
+
+To choose for yourself:
+
+```bash
+node scripts/setup.mjs --chat gemini                  # pick the panel chat CLI
+node scripts/setup.mjs --chat ollama:llama3.2         # fully local, with a model name
+node scripts/setup.mjs --clients claude-code,cursor   # only register these MCP clients
+```
+
+**2. Load the extension**
+
+Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and choose the `extension` folder. The ID will be `moponlfnlnpeahkjklghchondaclhepo` on every machine.
+
+**3. Use it**
+
+- In Chrome: click the Periscope icon in the toolbar to open the side panel.
+- In your MCP client: reload or refresh its MCP servers. `periscope` should show as connected with its tools listed.
+
+Something not working? Run:
+
+```bash
+node scripts/setup.mjs --doctor
+```
+
+It checks every link in the chain (helper, browser registration, MCP client configs, the live connection, the chat CLI) and tells you which one is broken. To remove everything: `node scripts/setup.mjs --uninstall`.
+
+---
+
+## Works with
+
+**MCP clients.** Setup looks for each of these and adds the `periscope` server to its MCP config. Use the ID with `--clients` to limit it.
+
+| Client | `--clients` ID | What setup does |
+|---|---|---|
+| Claude Code | `claude-code` | Registers `periscope` as a user-level MCP server |
+| Cursor | `cursor` | Adds `periscope` to Cursor's global MCP config |
+| VS Code | `vscode` | Adds `periscope` to the user MCP config |
+| Claude Desktop | `claude-desktop` | Adds `periscope` to the desktop app's config |
+| Windsurf | `windsurf` | Adds `periscope` to Windsurf's MCP config |
+| Gemini CLI | `gemini-cli` | Adds `periscope` to Gemini CLI's settings |
+| IBM Bob IDE | `bob-ide` | Adds `periscope` to Bob IDE's MCP settings |
+
+Any other MCP client works too. The server is plain stdio: `node /path/to/periscope/mcp-server/index.js`.
+
+**Chat CLIs for the side panel.** Setup uses the first one it finds, in this order. Use `--chat <id>` to pick one.
+
+| CLI | `--chat` ID | Notes |
+|---|---|---|
+| Claude Code (`claude`) | `claude` | Run `claude` once to sign in |
+| Codex CLI (`codex`) | `codex` | Run `codex` once to sign in |
+| Gemini CLI (`gemini`) | `gemini` | Run `gemini` once to sign in |
+| IBM Bob Shell (`bob`) | `bob` | Run `bob` once to sign in |
+| `llm` by Simon Willison | `llm` | Set a key with `llm keys set` |
+| Ollama | `ollama:<model>` | Fully local. Pull the model first, for example `ollama pull llama3.2` |
+
+---
+
+## A closer look
+
+**The cursor.** Every click, hover and keystroke is shown on the page: the cursor glides to the target and says what it is doing. The **Stop** button in the banner pauses the agent right away.
+
+![The agent's cursor about to click the Team field](docs/images/cursor-in-action.png)
+
+**Handing over to you.** When a step needs a human (signing in, MFA, a CAPTCHA, confirming a payment), the agent asks and waits. You do it, click **Continue**, and it carries on.
+
+![The "Your turn" card asking the user to sign in](docs/images/handoff.png)
+
+**Debugging views.** Console and Network update live, count errors in the tab badges, and send any error or failed call to the chat with one click.
+
+![Console, Network and a diagnosis in the chat](docs/images/debugging.png)
+
+**Activity and settings.** Every action from an MCP client or the panel is listed with its result and timing. Settings control what MCP clients may do (full, read only, off), the cursor, script access, and sites the agent must never touch.
+
+![Activity log and settings](docs/images/activity-settings.png)
+
+The panel follows your system's light or dark theme and uses the Carbon Design System.
+
+![Light and dark themes](docs/images/panel-themes.png)
+
+---
+
+## Tools
+
+MCP clients see these as the `periscope` server. Element refs like `e12` come from `browser_snapshot` or `browser_find` and stay valid until the page navigates.
+
+| Tool | What it does |
+|---|---|
+| `browser_status` | Is the browser connected, which tab the agent is working in, is it paused |
+| `browser_tabs` | List, open, switch to or close tabs |
+| `browser_navigate` | Open a URL and wait for it to load; also `back`, `forward`, `reload` |
+| `browser_snapshot` | Outline of the page (roles, names, values, states) with refs for every control |
+| `browser_get_text` | The page as readable Markdown, secrets redacted |
+| `browser_find` | Find elements by visible text, label, placeholder or CSS selector |
+| `browser_click` | Real mouse click by ref, selector or coordinates; right and double click, modifiers |
+| `browser_type` | Type into a field, optionally press Enter |
+| `browser_fill_form` | Fill text fields, selects, checkboxes and radios in one call |
+| `browser_select_option` | Pick options in a `<select>` |
+| `browser_press_key` | Keys and shortcuts: `Enter`, `Escape`, `Control+A`, `Meta+K` |
+| `browser_hover` | Hover to open menus and tooltips |
+| `browser_drag` | Drag and drop with real mouse events |
+| `browser_scroll` | Scroll the page or bring an element into view |
+| `browser_screenshot` | Visible area, full page, or one element |
+| `browser_wait_for` | Wait for text to appear or disappear, a selector, or a delay |
+| `browser_evaluate` | Run JavaScript in the page (can be turned off in settings) |
+| `browser_console` | Console messages and uncaught errors since page load |
+| `browser_network` | Requests with status, type and timing; filter by URL or failures |
+| `browser_network_request` | Headers, request body and response body for one request |
+| `browser_audit` | Page health check with measured findings |
+| `browser_resize` | Emulate mobile, tablet or custom viewport sizes |
+| `browser_handle_dialog` | Accept or dismiss `alert`, `confirm` and `prompt` dialogs |
+| `browser_highlight` | Point at an element to show the user where something is |
+| `browser_handoff` | Ask the user to do something (sign in, MFA) and wait for them |
+
+---
+
+## Safety and privacy
+
+- **Periscope itself sends nothing anywhere.** The MCP connection is a local socket (a named pipe on Windows) that only your user account can open. No network ports are opened. Panel chat goes to the CLI you picked; with Ollama it never leaves your machine, and with a cloud-backed CLI it goes wherever that CLI normally sends it.
+- **Secrets are scrubbed before they leave the browser**: bearer tokens, cookies, JWTs, GitHub, AWS, Slack and AI keys, password fields, and secret-looking JSON keys, in page text, console output, URLs and network bodies.
+- **You stay in control**: Stop and Pause, read-only or off for MCP clients, blocked sites, and optional "ask me before each action" for the panel agent.
+- **The agent does not enter passwords, payment details or one-time codes, or solve CAPTCHAs.** It hands those to you.
+- Chrome shows its own "started debugging this browser" bar while an agent controls a tab. That is Chrome's safety notice and cannot be hidden.
+- Chrome does not allow extensions on `chrome://` pages or the Chrome Web Store; Periscope says so clearly instead of failing silently.
+
+---
+
+## How it works
+
+```
+ Any MCP client (Claude Code, Cursor, VS Code, ...)
+        |  stdio (JSON-RPC)
+   mcp-server/index.js
+        |  local socket or named pipe
+   native-host/host.js  ------------ chat CLI (claude, codex, gemini, bob, llm, ollama)
+        |  Chrome native messaging        for side panel chat
+   extension service worker   (all tools run here)
+        |  chrome.debugger (real input, screenshots) + content scripts (refs, cursor)
+   your tabs
+```
+
+More detail, including how refs, the cursor, capture and the connection lifecycle work, is in [docs/architecture.md](docs/architecture.md).
+
+---
+
+## Troubleshooting
+
+| What you see | What to do |
+|---|---|
+| Your MCP client shows `periscope` as disconnected | Reload its MCP servers. Then run `node scripts/setup.mjs --doctor`. |
+| Your MCP client does not list `periscope` at all | It was not installed when setup ran. Run setup again, or pass `--clients <id>`. |
+| Panel says "One more step: install the helper" | Run `node scripts/setup.mjs`, then click **Reconnect**. |
+| Tools say "cannot reach the browser" | Chrome must be open with the extension enabled. Check with `--doctor`. |
+| Panel says no chat CLI was found | Install one of the supported CLIs, sign in once, and run setup again. Or pick one with `--chat <id>`. |
+| Ollama chat does nothing | Pull the model first (`ollama pull llama3.2`) and run setup with `--chat ollama:llama3.2`. |
+| Nothing happens on `file://` pages | Turn on **Allow access to file URLs** for Periscope in `chrome://extensions`. |
+| Clicks use DOM events instead of real input | Your organization blocks `chrome.debugger`. Most things still work; key presses, hover, drag and full-page screenshots need it. |
+
+The helper writes a short log to `~/.periscope/host.log`. See [docs/troubleshooting.md](docs/troubleshooting.md) for more.
+
+---
+
+## Development
+
+No build step: the extension is plain JavaScript you load unpacked.
+
+```bash
+cd tests && npm install
+npm test              # unit tests: MCP protocol, helper relay, redaction, agent parsing
+npm run e2e           # real Chrome + helper + MCP client, 28 checks
+npm run e2e:panel     # drives the side panel UI and saves screenshots
+```
+
+The end-to-end suites use a throwaway Chrome profile and a mock chat CLI, so they never touch your normal browser. `test-pages/playground` is the page they run against. Repo layout and conventions for contributors, human or AI, are in [AGENTS.md](AGENTS.md).
+
+---
+
+## Credits
+
+Periscope grew out of **BobBar by Kunal Singh**, the original prototype: a Bob side panel for Chrome. Thank you, Kunal, for the idea and the first version.
+
+Thanks also to the projects we learned from: [Playwright MCP](https://github.com/microsoft/playwright-mcp) for the ref-based page snapshot idea, and [Browser MCP](https://github.com/browsermcp/mcp) and [mcp-chrome](https://github.com/hangwin/mcp-chrome) for showing how an MCP server and an extension can share a real browser. Built with the [Carbon Design System](https://carbondesignsystem.com), [Carbon icons](https://github.com/carbon-design-system/carbon) (Apache-2.0) and [IBM Plex](https://github.com/IBM/plex) (SIL OFL).
+
+---
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,314 @@
+"use strict";
+/**
+ * Tool catalogue for the Periscope MCP server.
+ *
+ * Definitions live on the MCP side (not in the extension) so tools/list always
+ * answers, even before Chrome is running. The extension implements each tool in
+ * extension/bg/tools.js; keep the two lists in sync (tests/unit checks this).
+ */
+
+const tabId = { type: "number", description: "Tab to act on. Defaults to the tab Periscope is working in (the active tab if none)." };
+const target = {
+  ref: { type: "string", description: "Element ref from browser_snapshot or browser_find, e.g. \"e12\". Preferred." },
+  selector: { type: "string", description: "CSS selector, used when no ref is available." },
+};
+const point = {
+  x: { type: "number", description: "Viewport x in CSS pixels (only when no ref or selector)." },
+  y: { type: "number", description: "Viewport y in CSS pixels (only when no ref or selector)." },
+};
+
+const TOOLS = [
+  {
+    name: "browser_status",
+    description: "Check that the browser is connected. Reports the extension version, the tab Periscope is working in, and whether the user has paused browser control. Call this first if another tool fails.",
+    inputSchema: { type: "object", properties: {} },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "browser_tabs",
+    description: "List, open, switch to, or close browser tabs. Opening or selecting a tab makes it the tab later calls act on.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["list", "new", "select", "close"], description: "Default: list." },
+        tabId,
+        url: { type: "string", description: "URL for action=new." },
+      },
+    },
+  },
+  {
+    name: "browser_navigate",
+    description: "Go to a URL in the working tab and wait for it to load. Also accepts \"back\", \"forward\" and \"reload\".",
+    inputSchema: {
+      type: "object",
+      properties: { url: { type: "string" }, tabId },
+      required: ["url"],
+    },
+  },
+  {
+    name: "browser_snapshot",
+    description: "Accessibility-style outline of the page: roles, names, values and states, with a ref (e.g. e12) on every element you can act on. The best way to understand a page before clicking or typing. Refs stay valid until the page navigates.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tabId,
+        filter: { type: "string", enum: ["interactive", "all"], description: "interactive = only things you can click or type into (smaller). Default: all." },
+        maxChars: { type: "number", description: "Truncate the outline to this many characters. Default 20000." },
+      },
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "browser_get_text",
+    description: "Readable text of the page as Markdown (headings, paragraphs, lists, tables, links). Secrets such as tokens and API keys are redacted.",
+    inputSchema: {
+      type: "object",
+      properties: { tabId, maxChars: { type: "number", description: "Default 30000." } },
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "browser_find",
+    description: "Find elements whose visible text, label, placeholder or selector matches a query. Returns refs you can pass to other tools.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Text to look for (case-insensitive), or a CSS selector." },
+        tabId,
+        limit: { type: "number", description: "Default 20." },
+      },
+      required: ["query"],
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "browser_click",
+    description: "Click an element with a real mouse event. The user sees an animated cursor move to the target first.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...target, ...point, tabId,
+        button: { type: "string", enum: ["left", "right", "middle"], description: "Default left." },
+        doubleClick: { type: "boolean" },
+        modifiers: { type: "array", items: { type: "string", enum: ["Alt", "Control", "Meta", "Shift"] } },
+      },
+    },
+  },
+  {
+    name: "browser_type",
+    description: "Type text into an input, textarea or editable element. Replaces existing text by default.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...target, tabId,
+        text: { type: "string" },
+        clear: { type: "boolean", description: "Replace existing text. Default true." },
+        submit: { type: "boolean", description: "Press Enter afterwards. Default false." },
+      },
+      required: ["text"],
+    },
+  },
+  {
+    name: "browser_fill_form",
+    description: "Fill several fields in one call: text inputs, textareas, selects, checkboxes and radios.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tabId,
+        fields: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              ref: { type: "string" },
+              selector: { type: "string" },
+              value: { description: "Text for inputs, option value or label for selects, true/false for checkboxes and radios." },
+            },
+            required: ["value"],
+          },
+        },
+      },
+      required: ["fields"],
+    },
+  },
+  {
+    name: "browser_select_option",
+    description: "Choose one or more options in a <select> element, by value or visible label.",
+    inputSchema: {
+      type: "object",
+      properties: { ...target, tabId, values: { type: "array", items: { type: "string" } } },
+      required: ["values"],
+    },
+  },
+  {
+    name: "browser_press_key",
+    description: "Press a key or shortcut in the working tab, e.g. \"Enter\", \"Escape\", \"Tab\", \"ArrowDown\", \"Control+A\", \"Meta+K\".",
+    inputSchema: {
+      type: "object",
+      properties: { key: { type: "string" }, tabId },
+      required: ["key"],
+    },
+  },
+  {
+    name: "browser_hover",
+    description: "Move the mouse over an element to reveal menus or tooltips.",
+    inputSchema: { type: "object", properties: { ...target, ...point, tabId } },
+  },
+  {
+    name: "browser_drag",
+    description: "Drag from one element to another with real mouse events.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        fromRef: { type: "string" }, fromSelector: { type: "string" },
+        toRef: { type: "string" }, toSelector: { type: "string" },
+        tabId,
+      },
+    },
+  },
+  {
+    name: "browser_scroll",
+    description: "Scroll the page, or scroll an element into view when a ref or selector is given.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...target, tabId,
+        direction: { type: "string", enum: ["down", "up", "left", "right"], description: "Default down." },
+        amount: { type: "number", description: "Pixels. Default: about one screen." },
+      },
+    },
+  },
+  {
+    name: "browser_screenshot",
+    description: "Screenshot of the working tab as an image. Use fullPage for the whole scrollable page, or ref/selector for one element.",
+    inputSchema: {
+      type: "object",
+      properties: { ...target, tabId, fullPage: { type: "boolean" } },
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "browser_wait_for",
+    description: "Wait until text appears, text disappears or a selector matches, or just wait a number of milliseconds.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tabId,
+        text: { type: "string" },
+        textGone: { type: "string" },
+        selector: { type: "string" },
+        timeMs: { type: "number", description: "Plain wait, max 30000." },
+        timeoutMs: { type: "number", description: "Give up after this long. Default 10000." },
+      },
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "browser_evaluate",
+    description: "Run a JavaScript expression in the page and return the JSON result. Promises are awaited. Blocked if the user turned off script access in Periscope settings.",
+    inputSchema: {
+      type: "object",
+      properties: { expression: { type: "string" }, tabId },
+      required: ["expression"],
+    },
+  },
+  {
+    name: "browser_console",
+    description: "Console messages and uncaught errors from the tab. Periscope records these from page load, so errors that happened before you asked are included.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tabId,
+        level: { type: "string", enum: ["all", "error", "warn", "info", "log", "debug"], description: "Default all." },
+        search: { type: "string" },
+        limit: { type: "number", description: "Most recent N. Default 100." },
+        clear: { type: "boolean", description: "Clear the buffer after reading." },
+      },
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "browser_network",
+    description: "Network requests made by the tab: method, URL, status, type, duration. Recorded from page load without opening DevTools. Credentials are redacted.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tabId,
+        filter: { type: "string", description: "Only URLs containing this text." },
+        status: { type: "string", description: "\"failed\" for network errors and 4xx/5xx, or a prefix like \"4\", \"404\", \"5\"." },
+        type: { type: "string", description: "Resource type, e.g. xmlhttprequest, script, main_frame, image, stylesheet." },
+        limit: { type: "number", description: "Most recent N. Default 100." },
+        clear: { type: "boolean" },
+      },
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "browser_network_request",
+    description: "Full detail for one request from browser_network: request and response headers, and the response body when Periscope captured it. Credentials are redacted.",
+    inputSchema: {
+      type: "object",
+      properties: { requestId: { type: "string" }, tabId, maxBodyChars: { type: "number", description: "Default 20000." } },
+      required: ["requestId"],
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "browser_resize",
+    description: "Emulate a viewport size to check responsive layouts. Use preset \"reset\" to go back to the real window size.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tabId,
+        preset: { type: "string", enum: ["mobile", "tablet", "desktop", "reset"] },
+        width: { type: "number" },
+        height: { type: "number" },
+      },
+    },
+  },
+  {
+    name: "browser_handle_dialog",
+    description: "Accept or dismiss a JavaScript alert, confirm or prompt dialog that is blocking the page.",
+    inputSchema: {
+      type: "object",
+      properties: { tabId, accept: { type: "boolean", description: "Default true." }, promptText: { type: "string" } },
+    },
+  },
+  {
+    name: "browser_audit",
+    description: "One-call health check of the page: layout overflow, clipped text, broken images, missing alt text, unlabeled buttons and fields, plus recent console errors and failed requests. Findings are measured in the live page, with refs.",
+    inputSchema: { type: "object", properties: { tabId, limit: { type: "number", description: "Max page findings. Default 60." } } },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "browser_highlight",
+    description: "Point at an element for the user: the cursor moves there and the element is outlined with an optional label. Use it to show the user where something is.",
+    inputSchema: {
+      type: "object",
+      properties: { ...target, tabId, label: { type: "string" }, durationMs: { type: "number", description: "Default 4000." } },
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "browser_handoff",
+    description: "Pause and ask the user to do something in the browser themselves (sign in, pass MFA or a CAPTCHA, choose a file, confirm a purchase). Shows a card on the page and waits until they click Continue. Returns their optional note.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        message: { type: "string", description: "What you need the user to do, in one or two sentences." },
+        tabId,
+        timeoutMs: { type: "number", description: "Default 300000 (5 minutes)." },
+      },
+      required: ["message"],
+    },
+  },
+];
+
+const TOOL_TIMEOUTS = {
+  browser_handoff: 610000,
+  browser_wait_for: 45000,
+  browser_navigate: 60000,
+  browser_evaluate: 60000,
+};
+
+module.exports = { TOOLS, TOOL_TIMEOUTS };

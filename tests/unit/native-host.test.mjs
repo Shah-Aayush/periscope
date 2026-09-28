@@ -1,0 +1,161 @@
+// Native host relay: MCP client <-> socket <-> host <-> (fake) extension on stdio.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import net from "node:net";
+import os from "node:os";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+function frame(obj) {
+  const body = Buffer.from(JSON.stringify(obj));
+  const hdr = Buffer.alloc(4); hdr.writeUInt32LE(body.length, 0);
+  return Buffer.concat([hdr, body]);
+}
+
+function startHost(pipe, stateDir) {
+  const p = spawn(process.execPath, [path.join(REPO, "native-host", "host.js")], {
+    env: { ...process.env, PERISCOPE_PIPE: pipe, PERISCOPE_STATE_DIR: stateDir, PERISCOPE_CHAT: "bob", PERISCOPE_CHAT_BIN: path.join(REPO, "tests", "e2e", "fixtures", process.platform === "win32" ? "bob.cmd" : "bob") },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let buf = Buffer.alloc(0);
+  const listeners = new Set();
+  p.stdout.on("data", (d) => {
+    buf = Buffer.concat([buf, d]);
+    while (buf.length >= 4) {
+      const len = buf.readUInt32LE(0);
+      if (buf.length < 4 + len) break;
+      const msg = JSON.parse(buf.subarray(4, 4 + len).toString());
+      buf = buf.subarray(4 + len);
+      for (const fn of listeners) fn(msg);
+    }
+  });
+  const next = (pred, ms = 5000) => new Promise((resolve, reject) => {
+    const t = setTimeout(() => { listeners.delete(fn); reject(new Error("timeout")); }, ms);
+    const fn = (m) => { if (pred(m)) { clearTimeout(t); listeners.delete(fn); resolve(m); } };
+    listeners.add(fn);
+  });
+  return { p, send: (o) => p.stdin.write(frame(o)), next };
+}
+
+function connectClient(pipe) {
+  return new Promise((resolve, reject) => {
+    const tryIt = (n) => {
+      const s = net.createConnection(pipe);
+      s.once("connect", () => {
+        s.setEncoding("utf8");
+        let buf = "";
+        const msgs = [];
+        const waiters = [];
+        s.on("data", (d) => {
+          buf += d;
+          let nl;
+          while ((nl = buf.indexOf("\n")) !== -1) {
+            const m = JSON.parse(buf.slice(0, nl)); buf = buf.slice(nl + 1);
+            const w = waiters.findIndex((x) => x.pred(m));
+            if (w >= 0) waiters.splice(w, 1)[0].resolve(m); else msgs.push(m);
+          }
+        });
+        s.write(`${JSON.stringify({ type: "hello", clientId: "unit" })}\n`);
+        resolve({
+          s,
+          send: (o) => s.write(`${JSON.stringify(o)}\n`),
+          next: (pred) => new Promise((res) => { const i = msgs.findIndex(pred); if (i >= 0) res(msgs.splice(i, 1)[0]); else waiters.push({ pred, resolve: res }); }),
+        });
+      });
+      s.once("error", () => (n > 0 ? setTimeout(() => tryIt(n - 1), 100) : reject(new Error("no bridge"))));
+    };
+    tryIt(40);
+  });
+}
+
+const tmpState = () => fs.mkdtempSync(path.join(os.tmpdir(), "sl-unit-"));
+const pipeName = (tag) => (process.platform === "win32" ? `\\\\.\\pipe\\periscope-unit-${tag}-${process.pid}` : path.join(tmpState(), "b.sock"));
+
+test("relays a tool call from the socket to the extension and back", async () => {
+  const pipe = pipeName("relay");
+  const host = startHost(pipe, tmpState());
+  try {
+    host.send({ type: "HELLO", info: { version: "9.9.9" } });
+    const info = await host.next((m) => m.type === "HOST_INFO");
+    assert.equal(info.info.pipe, pipe);
+    const c = await connectClient(pipe);
+    const ext = await c.next((m) => m.type === "extension");
+    assert.equal(ext.info.version, "9.9.9");
+
+    c.send({ id: "r1", type: "call", name: "browser_status", args: { a: 1 } });
+    const call = await host.next((m) => m.type === "BRIDGE_CALL");
+    assert.equal(call.name, "browser_status");
+    assert.deepEqual(call.args, { a: 1 });
+    host.send({ type: "BRIDGE_RESULT", id: call.id, result: { content: [{ type: "text", text: "hi" }] } });
+    const res = await c.next((m) => m.id === "r1");
+    assert.equal(res.result.content[0].text, "hi");
+
+    c.send({ id: "r2", type: "status" });
+    const st = await c.next((m) => m.id === "r2");
+    assert.equal(st.result.connected, true);
+    assert.equal(st.result.extension.version, "9.9.9");
+    c.s.destroy();
+  } finally { host.p.kill(); }
+});
+
+test("a call the extension never answers times out with an error result", async () => {
+  const pipe = pipeName("timeout");
+  const host = startHost(pipe, tmpState());
+  try {
+    const c = await connectClient(pipe);
+    c.send({ id: "t1", type: "call", name: "browser_click", args: {}, timeoutMs: 1000 });
+    const r = await c.next((m) => m.id === "t1");
+    assert.equal(r.result.isError, true);
+    assert.match(r.result.content[0].text, /did not answer/);
+    c.s.destroy();
+  } finally { host.p.kill(); }
+});
+
+test("a second host waits and takes over the bridge when the first exits", async () => {
+  const pipe = pipeName("handover");
+  const first = startHost(pipe, tmpState());
+  const c1 = await connectClient(pipe);
+  const second = startHost(pipe, tmpState());
+  try {
+    second.send({ type: "HELLO", info: { version: "second" } });
+    await new Promise((r) => setTimeout(r, 500));
+    c1.send({ id: "s", type: "status" });
+    assert.equal((await c1.next((m) => m.id === "s")).result.hostPid, first.p.pid);
+    c1.s.destroy();
+    first.p.stdin.end(); // Chrome closed the first port
+    await new Promise((r) => setTimeout(r, 4500));
+    const c2 = await connectClient(pipe);
+    c2.send({ id: "s2", type: "status" });
+    const st = await c2.next((m) => m.id === "s2");
+    assert.equal(st.result.hostPid, second.p.pid);
+    c2.s.destroy();
+  } finally { first.p.kill(); second.p.kill(); }
+});
+
+test("chat streams Bob Shell output as chunks and ends with done", async () => {
+  const host = startHost(pipeName("chat"), tmpState());
+  try {
+    const chunks = [];
+    const done = host.next((m) => m.id === 7 && m.type === "done", 20000);
+    const collector = (async () => { for (;;) { const m = await host.next((x) => x.id === 7 && x.type === "chunk", 20000).catch(() => null); if (!m) break; chunks.push(m.text); } })();
+    host.send({ id: 7, type: "chat", prompt: "MOCK_REPLY:hello from mock bob" });
+    await done;
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(chunks.join(""), "hello from mock bob");
+    void collector;
+  } finally { host.p.kill(); }
+});
+
+test("warmup checks the CLI with --version, without a model call", async () => {
+  const host = startHost(pipeName("warm"), tmpState());
+  try {
+    host.send({ id: 3, type: "warmup" });
+    const m = await host.next((x) => x.id === 3 && x.type.startsWith("warmup_") && x.type !== "warmup_status", 20000);
+    assert.equal(m.type, "warmup_done");
+    assert.match(m.version, /mock/);
+  } finally { host.p.kill(); }
+});

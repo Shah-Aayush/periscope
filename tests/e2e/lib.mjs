@@ -1,0 +1,173 @@
+/**
+ * Shared pieces for the end-to-end harness: a fixture web server, a throwaway
+ * Chrome with the unpacked extension loaded over CDP, and an MCP client that
+ * talks to the real MCP server -> native host -> extension chain.
+ *
+ * Stock Chrome 137+ ignores --load-extension, so the extension is installed
+ * with the CDP command Extensions.loadUnpacked, which needs
+ * --enable-unsafe-extension-debugging. The profile is a temp directory; the
+ * browser you normally use is never touched.
+ */
+
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+
+export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+export const EXT_DIR = path.join(REPO, "extension");
+export const EXT_ID = JSON.parse(fs.readFileSync(path.join(REPO, "shared", "extension-id.json"), "utf8")).extensionId;
+export const TEST_PIPE = process.platform === "win32" ? "\\\\.\\pipe\\periscope-e2e" : path.join(os.tmpdir(), "periscope-e2e.sock");
+
+const CHROME_PATHS = {
+  win32: ["C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe"],
+  darwin: ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"],
+  linux: ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium"],
+};
+
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ── Fixture server ───────────────────────────────────────────────────────────
+
+export function startServer(port = 8765) {
+  const root = path.join(REPO, "test-pages");
+  const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml" };
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, `http://localhost:${port}`);
+    if (url.pathname === "/api/tickets") {
+      if (req.method === "POST") {
+        let body = "";
+        req.on("data", (d) => { body += d; });
+        req.on("end", () => { res.writeHead(201, { "Content-Type": "application/json" }); res.end(JSON.stringify({ id: 1043, received: JSON.parse(body || "{}") })); });
+        return;
+      }
+      if (url.searchParams.get("page") === "2") {
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "database timeout", apiKey: "sk-live-abcdefghijklmnopqrstuvwx" }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify([{ id: 1041 }, { id: 1042 }]));
+      return;
+    }
+    let file = path.join(root, decodeURIComponent(url.pathname));
+    if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, "index.html");
+    if (!file.startsWith(root) || !fs.existsSync(file)) { res.writeHead(404); res.end("not found"); return; }
+    res.writeHead(200, { "Content-Type": types[path.extname(file)] ?? "application/octet-stream" });
+    fs.createReadStream(file).pipe(res);
+  });
+  return new Promise((resolve) => server.listen(port, "127.0.0.1", () => resolve(server)));
+}
+
+// ── Chrome ───────────────────────────────────────────────────────────────────
+
+export async function launchChrome({ port = 9333, env = {}, headless = false } = {}) {
+  const bin = process.env.PERISCOPE_CHROME ?? CHROME_PATHS[process.platform]?.find((p) => fs.existsSync(p));
+  if (!bin) throw new Error("Chrome not found; set PERISCOPE_CHROME");
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "periscope-e2e-"));
+  const args = [
+    `--remote-debugging-port=${port}`,
+    `--remote-allow-origins=http://127.0.0.1:${port}`,
+    `--user-data-dir=${profile}`,
+    "--enable-unsafe-extension-debugging",
+    "--no-first-run", "--no-default-browser-check", "--disable-search-engine-choice-screen",
+    "--window-size=1440,960",
+    ...(headless ? ["--headless=new"] : []),
+    "about:blank",
+  ];
+  const proc = spawn(bin, args, { env: { ...process.env, ...env }, stdio: "ignore" });
+  for (let i = 0; i < 100; i++) {
+    try { const r = await fetch(`http://127.0.0.1:${port}/json/version`); if (r.ok) break; } catch {}
+    await sleep(150);
+  }
+  const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
+  return { proc, port, profile, version };
+}
+
+export async function stopChrome(chrome) {
+  if (!chrome) return;
+  try { chrome.proc.kill(); } catch {}
+  await sleep(800);
+  try { fs.rmSync(chrome.profile, { recursive: true, force: true }); } catch {}
+}
+
+/** Minimal CDP client over the built-in WebSocket. */
+export async function cdpConnect(wsUrl) {
+  const ws = new WebSocket(wsUrl);
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+  let id = 0;
+  const pending = new Map();
+  const conn = {
+    onEvent: null, // set to receive CDP events (e.g. Page.screencastFrame)
+    send: (method, params = {}) => new Promise((res, rej) => { const i = ++id; pending.set(i, { res, rej }); ws.send(JSON.stringify({ id: i, method, params })); }),
+    close: () => ws.close(),
+  };
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.id && pending.has(m.id)) { const { res, rej } = pending.get(m.id); pending.delete(m.id); m.error ? rej(new Error(m.error.message)) : res(m.result); }
+    else if (m.method) conn.onEvent?.(m);
+  };
+  return conn;
+}
+
+export async function loadExtension(chrome) {
+  const b = await cdpConnect(chrome.version.webSocketDebuggerUrl);
+  const r = await b.send("Extensions.loadUnpacked", { path: EXT_DIR });
+  b.close();
+  return r.id;
+}
+
+export async function pageTargets(chrome) {
+  return (await (await fetch(`http://127.0.0.1:${chrome.port}/json/list`)).json()).filter((t) => t.type === "page");
+}
+
+/** CDP session on the page whose URL contains `match`, for screenshots from outside the extension. */
+export async function attachPage(chrome, match) {
+  const t = (await pageTargets(chrome)).find((p) => p.url.includes(match));
+  if (!t) throw new Error(`no page matching ${match}`);
+  return cdpConnect(t.webSocketDebuggerUrl);
+}
+
+/**
+ * Viewport centre of a button inside Periscope's page overlay (a closed shadow
+ * root, which page scripts cannot see but CDP's DOM tree can). label matches
+ * the button text, e.g. "Stop", "Resume", "Continue".
+ */
+export async function findOverlayButton(conn, label = "Stop") {
+  const { root } = await conn.send("DOM.getDocument", { depth: -1, pierce: true });
+  let found = null;
+  const text = (n) => (n.nodeValue ?? "") + (n.children ?? []).map(text).join("");
+  const walk = (n, inOverlay) => {
+    if (found) return;
+    const here = inOverlay || n.nodeName === "PERISCOPE-OVERLAY";
+    if (here && n.nodeName === "BUTTON" && text(n).trim() === label) { found = n; return; }
+    for (const c of [...(n.shadowRoots ?? []), ...(n.children ?? [])]) walk(c, here);
+  };
+  walk(root, false);
+  if (!found) return null;
+  const { model } = await conn.send("DOM.getBoxModel", { backendNodeId: found.backendNodeId });
+  const q = model.border;
+  return { x: Math.round((q[0] + q[4]) / 2), y: Math.round((q[1] + q[5]) / 2) };
+}
+
+// ── MCP ──────────────────────────────────────────────────────────────────────
+
+export async function mcpClient(env = {}) {
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(REPO, "mcp-server", "index.js")],
+    env: { ...process.env, ...env },
+    stderr: "inherit",
+  });
+  const client = new Client({ name: "periscope-e2e", version: "1.0.0" });
+  await client.connect(transport);
+  return client;
+}
+
+export function textOf(result) {
+  return (result?.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
+}

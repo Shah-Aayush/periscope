@@ -1,0 +1,63 @@
+# Troubleshooting
+
+Start with the doctor. It checks each link in order and stops you at the first broken one:
+
+```bash
+node scripts/setup.mjs --doctor
+```
+
+## Your agent shows `periscope` as disconnected, or "No tools available"
+
+1. Run `node scripts/setup.mjs --doctor`; the "MCP clients" section checks each client setup registered. Any client can also be set up by hand with:
+   ```json
+   "periscope": { "command": "/path/to/node", "args": ["/path/to/periscope/mcp-server/index.js"] }
+   ```
+2. If you moved the repo or changed Node versions, run `node scripts/setup.mjs` again; it rewrites the paths.
+3. Restart MCP servers in your client.
+4. The doctor's "MCP server answers" line runs the server by itself. If that passes but the client still shows disconnected, it is starting a different command; compare with the config above.
+
+The MCP server shows as connected even when Chrome is closed. Tools then return "cannot reach the browser" with the steps to fix it.
+
+## Tools say "Periscope cannot reach the browser"
+
+- Chrome is not running, or the extension is disabled. Open Chrome.
+- The helper is not registered for this browser. The doctor lists each browser; re-run setup.
+- The extension ID is different from `moponlfnlnpeahkjklghchondaclhepo`. That happens if the `key` in `extension/manifest.json` was removed. Restore it and reload.
+- Look at `~/.periscope/host.log`. A line `bridge listening on ...` means the helper is up.
+
+## The panel says "One more step: install the helper"
+
+Chrome could not find `dev.periscope.host`. Run `node scripts/setup.mjs`, then click **Reconnect** in the banner. On Windows, setup writes a registry key under `HKCU\Software\<browser>\NativeMessagingHosts`.
+
+## Chat says a CLI is "not found", or chat errors
+
+- Install one supported CLI and sign in once in a terminal (`claude`, `codex`, `gemini`, `bob`, `llm`, or Ollama with a pulled model), then run setup again.
+- Pick one explicitly: `node scripts/setup.mjs --chat claude`, or `--chat ollama:llama3.2`.
+- If it lives somewhere unusual, set it in `~/.periscope/config.json`:
+  ```json
+  { "chat": { "id": "claude", "path": "/full/path/to/claude" } }
+  ```
+- "needs you to sign in" means the CLI exited with an authentication error. Run it once in a terminal.
+- On Windows, a CLI installed only as a `.cmd` script cannot take a prompt on the command line safely (Claude Code does); install its native `.exe`.
+
+## Clicks land in the wrong place or fail with "covered by"
+
+- Periscope refuses to click when something else would receive the click, and says what (for example `dialog "Cookie settings"`). Close it first.
+- After a navigation, refs from an older snapshot are invalid. Take a new `browser_snapshot`.
+- Inside cross-origin iframes the outline cannot see elements; use coordinates or open the frame's URL in its own tab.
+
+## A tool hangs, then says the page did not respond
+
+A JavaScript `alert`, `confirm` or `prompt` is probably open. Call `browser_handle_dialog`.
+
+## Chrome shows "Periscope started debugging this browser"
+
+That is Chrome's own notice while an extension uses `chrome.debugger`, which Periscope needs for real clicks and key presses. Clicking **Cancel** detaches it; Periscope re-attaches on the next action.
+
+## Remove everything
+
+```bash
+node scripts/setup.mjs --uninstall
+```
+
+Then remove the extension in `chrome://extensions`.

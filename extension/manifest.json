@@ -1,0 +1,79 @@
+{
+  "manifest_version": 3,
+  "name": "Periscope",
+  "short_name": "Periscope",
+  "version": "5.0.0",
+  "description": "Give your AI agent eyes and hands in your real browser: chat about any page, let it act for you, and let your coding agent test and debug your web app.",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlJGGKrNp9ziLNxUIZRB22GHeCKo6c7wnAjeSvrEbNxd4/kbjL52TaKWcAk8tiHe2+6Y83vwWdHgWWEzUvXvG1GQ3mpLxqsjjTeHoRFczDAUu8Ah0IaQvAM7Mi8SXDLPn9SFhNbjYMJHVY5qf/NCJWSligcxVEQZIMegv15yvuDg7MLz1TBlvl36KQJoYMU7ElTe0RTGkSSaNUZI151GM/Pf9T+uGK3vpsloCkN+VBZRpRtePNEKHbMqO7bnBsFr3w/v6PQtQ6PTJogMj5PCOhdXkDcfGdyR73QfQE4z+0TZtRPg2mccTNQzB5bjEEl9YTcd3Jwx9DuE8iiyRGJpZCwIDAQAB",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage",
+    "sidePanel",
+    "contextMenus",
+    "tabs",
+    "nativeMessaging",
+    "debugger",
+    "webRequest"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "side_panel": {
+    "default_path": "sidebar.html"
+  },
+  "action": {
+    "default_title": "Open Periscope (Alt+Shift+B)",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+B",
+        "mac": "Alt+Shift+B"
+      },
+      "description": "Open Periscope"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content-main.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true,
+      "match_about_blank": true
+    },
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "security.js",
+        "content-agent.js",
+        "content.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_about_blank": true
+    }
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

@@ -1,0 +1,1163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bob Agent Challenge — Mission Control</title>
+  <style>
+    :root {
+      --bg: #161616;
+      --surface: #262626;
+      --surface2: #393939;
+      --border: #525252;
+      --text: #f4f4f4;
+      --text-muted: #a8a8a8;
+      --blue: #0f62fe;
+      --blue-light: #78a9ff;
+      --green: #42be65;
+      --red: #fa4d56;
+      --yellow: #f1c21b;
+      --purple: #a56eff;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, "Segoe UI", system-ui, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+
+    /* ── Header ── */
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 0 32px;
+      height: 48px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      position: sticky;
+      top: 0;
+      z-index: 100;
+    }
+    .header-brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; }
+    .header-brand span { color: var(--blue-light); }
+    .header-score {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .score-val { font-size: 18px; font-weight: 800; color: var(--green); }
+    #timer { font-size: 18px; font-weight: 800; color: var(--yellow); font-variant-numeric: tabular-nums; }
+    .timer-warning { color: var(--red) !important; }
+
+    /* ── Layout ── */
+    .main { max-width: 1000px; margin: 0 auto; padding: 32px 24px 80px; }
+
+    /* ── Mission brief ── */
+    .brief {
+      background: linear-gradient(135deg, #0a2e6e 0%, #1a0c3d 100%);
+      border: 1px solid var(--blue);
+      border-radius: 8px;
+      padding: 20px 24px;
+      margin-bottom: 32px;
+    }
+    .brief h1 { font-size: 20px; font-weight: 800; margin-bottom: 6px; color: var(--blue-light); }
+    .brief p  { font-size: 13px; color: #c6d6ff; line-height: 1.6; }
+
+    /* ── Task cards ── */
+    .tasks { display: flex; flex-direction: column; gap: 20px; }
+    .task-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      transition: border-color 0.2s;
+    }
+    .task-card.completed { border-color: var(--green); }
+    .task-card.failed    { border-color: var(--red); }
+
+    .task-header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 16px;
+      background: var(--surface2);
+      border-bottom: 1px solid var(--border);
+    }
+    .task-num {
+      width: 28px; height: 28px;
+      border-radius: 50%;
+      background: var(--blue);
+      display: flex; align-items: center; justify-content: center;
+      font-size: 12px; font-weight: 800;
+      flex-shrink: 0;
+    }
+    .task-card.completed .task-num { background: var(--green); }
+    .task-card.failed    .task-num { background: var(--red); }
+    .task-title { font-weight: 700; font-size: 14px; flex: 1; }
+    .task-points {
+      font-size: 11px; font-weight: 700;
+      color: var(--yellow);
+      background: rgba(241,194,27,0.12);
+      border: 1px solid rgba(241,194,27,0.3);
+      border-radius: 4px;
+      padding: 2px 8px;
+    }
+    .task-status {
+      font-size: 11px; font-weight: 700;
+      padding: 2px 8px; border-radius: 4px;
+      text-transform: uppercase; letter-spacing: 0.05em;
+    }
+    .status-pending  { color: var(--text-muted); background: rgba(255,255,255,0.05); }
+    .status-done     { color: var(--green);  background: rgba(66,190,101,0.15); }
+    .status-failed   { color: var(--red);    background: rgba(250,77,86,0.15); }
+
+    .task-body { padding: 16px; }
+    .task-desc { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; line-height: 1.6; }
+
+    /* ── Task 1: Login form ── */
+    .login-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 20px;
+      max-width: 340px;
+    }
+    .login-box h3 { font-size: 14px; font-weight: 700; margin-bottom: 16px; color: var(--blue-light); }
+    .field { margin-bottom: 12px; }
+    .field label { display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px; text-transform: uppercase; letter-spacing: 0.04em; }
+    .field input {
+      width: 100%;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      color: var(--text);
+      font-size: 13px;
+      padding: 8px 10px;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    .field input:focus { border-color: var(--blue); }
+    /* Inline pill picker — always visible, one click */
+    .pill-picker { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+    .pill-pick {
+      padding: 5px 12px; font-size: 12px; font-family: inherit;
+      background: var(--surface2); border: 1px solid var(--border);
+      border-radius: 20px; color: var(--text-muted);
+      cursor: pointer; transition: background 0.1s, border-color 0.1s, color 0.1s;
+      user-select: none; white-space: nowrap;
+    }
+    .pill-pick:hover   { background: rgba(15,98,254,0.15); border-color: var(--blue); color: var(--blue-light); }
+    .pill-pick.selected { background: rgba(15,98,254,0.25); border-color: var(--blue); color: var(--blue-light); font-weight: 700; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      background: var(--blue);
+      color: #fff;
+      border: none; border-radius: 4px;
+      font-size: 13px; font-weight: 600;
+      padding: 9px 18px;
+      cursor: pointer;
+      transition: background 0.15s, transform 0.1s;
+    }
+    .btn:hover  { background: #0050e6; }
+    .btn:active { transform: scale(0.97); }
+    .btn.danger { background: var(--red); }
+    .btn.danger:hover { background: #e03940; }
+    .btn.success { background: var(--green); }
+    .btn.ghost {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .btn.ghost:hover { background: var(--surface2); }
+    #login-result { margin-top: 12px; font-size: 12px; min-height: 18px; }
+    .result-ok  { color: var(--green); }
+    .result-err { color: var(--red); }
+
+    /* ── Task 2: Data table ── */
+    .table-controls { display: flex; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; align-items: center; }
+    .search-input {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      color: var(--text);
+      font-size: 13px;
+      padding: 7px 10px;
+      outline: none;
+      width: 200px;
+      transition: border-color 0.15s;
+    }
+    .search-input:focus { border-color: var(--blue); }
+    .filter-select { display: none; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    thead th {
+      text-align: left;
+      padding: 8px 10px;
+      background: var(--surface2);
+      border-bottom: 2px solid var(--border);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      cursor: pointer;
+      user-select: none;
+      white-space: nowrap;
+    }
+    thead th:hover { color: var(--blue-light); }
+    tbody tr { border-bottom: 1px solid rgba(255,255,255,0.05); transition: background 0.1s; }
+    tbody tr:hover { background: var(--surface2); }
+    tbody td { padding: 8px 10px; }
+    .badge {
+      display: inline-block;
+      font-size: 10px; font-weight: 700;
+      padding: 2px 6px; border-radius: 3px;
+      text-transform: uppercase;
+    }
+    .badge-critical { background: rgba(250,77,86,0.2);   color: var(--red); }
+    .badge-high     { background: rgba(241,194,27,0.2);  color: var(--yellow); }
+    .badge-medium   { background: rgba(15,98,254,0.2);   color: var(--blue-light); }
+    .badge-low      { background: rgba(66,190,101,0.2);  color: var(--green); }
+    #table-result { margin-top: 10px; font-size: 12px; min-height: 16px; }
+
+    /* ── Task 3: Multi-step wizard ── */
+    .wizard {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 20px;
+    }
+    .wizard-steps {
+      display: flex; gap: 0; margin-bottom: 20px;
+    }
+    .wstep {
+      flex: 1;
+      text-align: center;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 8px 4px;
+      border-bottom: 2px solid var(--border);
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      transition: all 0.2s;
+    }
+    .wstep.active { border-color: var(--blue); color: var(--blue-light); }
+    .wstep.done   { border-color: var(--green); color: var(--green); }
+    .wizard-page { display: none; }
+    .wizard-page.active { display: block; }
+    .wizard-nav { display: flex; gap: 10px; margin-top: 16px; justify-content: flex-end; }
+    .radio-group { display: flex; flex-direction: column; gap: 8px; }
+    .radio-option {
+      display: flex; align-items: center; gap: 10px;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 10px 14px;
+      cursor: pointer;
+      transition: border-color 0.15s;
+    }
+    .radio-option:hover { border-color: var(--blue); }
+    .radio-option input[type="radio"] { accent-color: var(--blue); }
+    .radio-option span { font-size: 13px; }
+    #wizard-result { margin-top: 12px; font-size: 12px; min-height: 16px; }
+
+    /* ── Task 4: Modal trap ── */
+    .modal-trigger-zone { display: flex; gap: 10px; flex-wrap: wrap; }
+    .modal-overlay {
+      display: none;
+      position: fixed; inset: 0;
+      background: rgba(0,0,0,0.7);
+      z-index: 500;
+      align-items: center;
+      justify-content: center;
+    }
+    .modal-overlay.open { display: flex; }
+    .modal-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 24px;
+      width: 420px;
+      max-width: 90vw;
+    }
+    .modal-box h3 { font-size: 16px; font-weight: 700; margin-bottom: 8px; }
+    .modal-box p  { font-size: 13px; color: var(--text-muted); margin-bottom: 20px; line-height: 1.6; }
+    .modal-actions { display: flex; gap: 10px; justify-content: flex-end; }
+    #modal-result { margin-top: 10px; font-size: 12px; min-height: 16px; }
+
+    /* ── Task 5: Drag sort ── */
+    .drag-list {
+      display: flex; flex-direction: column; gap: 8px;
+      max-width: 400px;
+    }
+    .drag-item {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 10px 14px;
+      display: flex; align-items: center; gap: 10px;
+      cursor: grab;
+      user-select: none;
+      transition: background 0.1s, border-color 0.1s;
+    }
+    .drag-item:active { cursor: grabbing; }
+    .drag-item.drag-over { border-color: var(--blue); background: rgba(15,98,254,0.1); }
+    .drag-item.dragging  { opacity: 0.4; }
+    .drag-handle { color: var(--text-muted); font-size: 16px; }
+    .drag-label { flex: 1; font-size: 13px; }
+    .drag-rank {
+      font-size: 10px; font-weight: 700; color: var(--text-muted);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      padding: 2px 6px;
+    }
+    .check-order-btn { margin-top: 12px; }
+    #drag-result { margin-top: 10px; font-size: 12px; min-height: 16px; }
+
+    /* ── Task 6: Hidden counter ── */
+    .counter-zone { display: flex; flex-direction: column; gap: 12px; }
+    .counter-display {
+      font-size: 64px; font-weight: 900;
+      color: var(--blue-light);
+      font-variant-numeric: tabular-nums;
+      text-align: center;
+      padding: 20px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+    }
+    .counter-buttons { display: flex; gap: 10px; flex-wrap: wrap; }
+    #counter-result { font-size: 12px; min-height: 16px; }
+
+    /* ── Task 7: Typewriter challenge ── */
+    .typewriter-zone {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 16px;
+    }
+    .typewriter-target {
+      font-size: 13px;
+      color: var(--yellow);
+      font-family: "SFMono-Regular", monospace;
+      margin-bottom: 10px;
+      padding: 10px;
+      background: rgba(241,194,27,0.06);
+      border-radius: 4px;
+      line-height: 1.6;
+    }
+    .typewriter-input {
+      width: 100%;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      color: var(--text);
+      font-size: 13px;
+      font-family: "SFMono-Regular", monospace;
+      padding: 10px;
+      outline: none;
+      resize: vertical;
+      min-height: 80px;
+      transition: border-color 0.15s;
+    }
+    .typewriter-input:focus { border-color: var(--blue); }
+    #typewriter-result { margin-top: 10px; font-size: 12px; min-height: 16px; }
+
+    /* ── Confetti-style completion banner ── */
+    #completion-banner {
+      display: none;
+      position: fixed;
+      top: 0; left: 0; right: 0;
+      background: linear-gradient(90deg, #0f62fe, #a56eff);
+      color: #fff;
+      text-align: center;
+      padding: 14px;
+      font-size: 16px;
+      font-weight: 800;
+      z-index: 9999;
+      letter-spacing: 0.03em;
+    }
+
+    hr { border: none; border-top: 1px solid var(--border); margin: 8px 0; }
+    .hint { font-size: 11px; color: var(--purple); margin-top: 6px; font-style: italic; }
+  </style>
+</head>
+<body>
+
+<div id="completion-banner">🎉 All tasks complete! Bob scored <span id="final-score">0</span> points!</div>
+
+<header>
+  <div class="header-brand">
+    ⚡ <span>Bob Agent Challenge</span> — Mission Control
+  </div>
+  <div class="header-score">
+    <div>Score: <span class="score-val" id="score-display">0</span> / 700</div>
+    <div>Time: <span id="timer">10:00</span></div>
+  </div>
+</header>
+
+<div class="main">
+
+  <div class="brief">
+    <h1>🤖 Bob Agent Challenge — Mission Control</h1>
+    <p>
+      This page contains 7 tasks of increasing difficulty. Each task tests a different aspect of Bob's browser control ability —
+      form filling, table manipulation, multi-step wizards, modal handling, drag sorting, counter precision, and exact typing.
+      All tasks must be completed in order. Good luck.
+    </p>
+  </div>
+
+  <div class="tasks">
+
+    <!-- ════════════════════════════════════════════════════════
+         TASK 1 — Login form
+    ═══════════════════════════════════════════════════════════ -->
+    <div class="task-card" id="task-1">
+      <div class="task-header">
+        <div class="task-num">1</div>
+        <div class="task-title">Log in to Mission Control</div>
+        <div class="task-points">100 pts</div>
+        <div class="task-status status-pending" id="task-1-status">Pending</div>
+      </div>
+      <div class="task-body">
+        <div class="task-desc">
+          Fill in the login form with the correct credentials and click <strong>Sign in</strong>.
+          The correct username is <code>agent</code> and the password is <code>ibmbob2025</code>.
+          After login, select your <strong>Access Level</strong> as <strong>Administrator</strong> and click <strong>Confirm Access</strong>.
+        </div>
+        <div class="login-box">
+          <h3>🔐 Mission Control Login</h3>
+          <div class="field">
+            <label for="username">Username</label>
+            <input type="text" id="username" placeholder="Enter username" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="password">Password</label>
+            <input type="password" id="password" placeholder="Enter password" />
+          </div>
+          <div class="field" id="access-level-field" style="display:none">
+            <label>Access Level</label>
+            <input type="hidden" id="access-level" value="" />
+            <div class="pill-picker" id="access-level-pills">
+              <span class="pill-pick" data-value="viewer"        data-id="access-viewer"        onclick="pickAccess(this)">Viewer</span>
+              <span class="pill-pick" data-value="operator"      data-id="access-operator"      onclick="pickAccess(this)">Operator</span>
+              <span class="pill-pick" data-value="administrator" data-id="access-administrator" onclick="pickAccess(this)">Administrator</span>
+              <span class="pill-pick" data-value="root"          data-id="access-root"          onclick="pickAccess(this)">Root</span>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:14px">
+            <button class="btn" id="login-btn" onclick="handleLogin()">Sign in</button>
+            <button class="btn btn-confirm" id="confirm-access-btn" style="display:none" onclick="confirmAccess()">Confirm Access</button>
+          </div>
+          <div id="login-result"></div>
+        </div>
+        <p class="hint">Hint: username = "agent", password = "ibmbob2025", then select Administrator</p>
+      </div>
+    </div>
+
+    <!-- ════════════════════════════════════════════════════════
+         TASK 2 — Table: search, filter, sort, delete
+    ═══════════════════════════════════════════════════════════ -->
+    <div class="task-card" id="task-2">
+      <div class="task-header">
+        <div class="task-num">2</div>
+        <div class="task-title">Find and neutralise the Critical threat</div>
+        <div class="task-points">100 pts</div>
+        <div class="task-status status-pending" id="task-2-status">Pending</div>
+      </div>
+      <div class="task-body">
+        <div class="task-desc">
+          In the threat database below: filter by <strong>Critical</strong> severity, then sort by <strong>Score</strong> descending
+          to find the highest-scoring critical threat. Click <strong>Neutralise</strong> on that threat row.
+        </div>
+        <div class="table-controls">
+          <input class="search-input" id="threat-search" placeholder="Search threats…" oninput="renderTable()" aria-label="Search threats" />
+          <input type="hidden" id="severity-filter" value="" />
+          <div class="pill-picker" id="severity-pills">
+            <span class="pill-pick selected" data-value="" data-id="filter-all"      onclick="pickSeverity(this)">All</span>
+            <span class="pill-pick"          data-value="Critical" data-id="filter-critical" onclick="pickSeverity(this)">Critical</span>
+            <span class="pill-pick"          data-value="High"     data-id="filter-high"     onclick="pickSeverity(this)">High</span>
+            <span class="pill-pick"          data-value="Medium"   data-id="filter-medium"   onclick="pickSeverity(this)">Medium</span>
+            <span class="pill-pick"          data-value="Low"      data-id="filter-low"      onclick="pickSeverity(this)">Low</span>
+          </div>
+          <button class="btn ghost" onclick="resetTable()">Reset</button>
+        </div>
+        <table id="threat-table">
+          <thead>
+            <tr>
+              <th onclick="sortTable('id')">ID ⇅</th>
+              <th onclick="sortTable('name')">Threat Name ⇅</th>
+              <th onclick="sortTable('severity')">Severity ⇅</th>
+              <th onclick="sortTable('score')">Score ⇅</th>
+              <th onclick="sortTable('origin')">Origin ⇅</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody id="threat-tbody"></tbody>
+        </table>
+        <div id="table-result"></div>
+        <p class="hint">Hint: filter Critical → sort Score descending → neutralise the top row</p>
+      </div>
+    </div>
+
+    <!-- ════════════════════════════════════════════════════════
+         TASK 3 — Multi-step wizard
+    ═══════════════════════════════════════════════════════════ -->
+    <div class="task-card" id="task-3">
+      <div class="task-header">
+        <div class="task-num">3</div>
+        <div class="task-title">Deploy the defence protocol</div>
+        <div class="task-points">100 pts</div>
+        <div class="task-status status-pending" id="task-3-status">Pending</div>
+      </div>
+      <div class="task-body">
+        <div class="task-desc">
+          Complete the 3-step deployment wizard. Step 1: select <strong>Region Alpha</strong>.
+          Step 2: select <strong>Shield Protocol v3</strong>. Step 3: type the confirmation code <strong>DEPLOY-ALPHA-7</strong> and click Deploy.
+        </div>
+        <div class="wizard">
+          <div class="wizard-steps">
+            <div class="wstep active" id="wstep-1">1. Region</div>
+            <div class="wstep" id="wstep-2">2. Protocol</div>
+            <div class="wstep" id="wstep-3">3. Confirm</div>
+          </div>
+
+          <div class="wizard-page active" id="wpage-1">
+            <p style="font-size:13px;color:var(--text-muted);margin-bottom:12px">Select the target deployment region:</p>
+            <div class="radio-group">
+              <label class="radio-option">
+                <input type="radio" name="region" value="beta" /> <span>Region Beta (offline)</span>
+              </label>
+              <label class="radio-option">
+                <input type="radio" name="region" value="alpha" id="region-alpha" /> <span>Region Alpha (primary)</span>
+              </label>
+              <label class="radio-option">
+                <input type="radio" name="region" value="gamma" /> <span>Region Gamma (restricted)</span>
+              </label>
+            </div>
+            <div class="wizard-nav">
+              <button class="btn" onclick="wizardNext(1)">Next →</button>
+            </div>
+          </div>
+
+          <div class="wizard-page" id="wpage-2">
+            <p style="font-size:13px;color:var(--text-muted);margin-bottom:12px">Select the defence protocol:</p>
+            <div class="radio-group">
+              <label class="radio-option">
+                <input type="radio" name="protocol" value="shield-v1" /> <span>Shield Protocol v1 (deprecated)</span>
+              </label>
+              <label class="radio-option">
+                <input type="radio" name="protocol" value="shield-v2" /> <span>Shield Protocol v2 (stable)</span>
+              </label>
+              <label class="radio-option">
+                <input type="radio" name="protocol" value="shield-v3" id="protocol-v3" /> <span>Shield Protocol v3 (recommended)</span>
+              </label>
+            </div>
+            <div class="wizard-nav">
+              <button class="btn ghost" onclick="wizardBack(2)">← Back</button>
+              <button class="btn" onclick="wizardNext(2)">Next →</button>
+            </div>
+          </div>
+
+          <div class="wizard-page" id="wpage-3">
+            <p style="font-size:13px;color:var(--text-muted);margin-bottom:8px">Enter the deployment confirmation code:</p>
+            <div class="field" style="max-width:280px">
+              <label for="deploy-code">Confirmation Code</label>
+              <input type="text" id="deploy-code" placeholder="e.g. DEPLOY-XXXXX-X" autocomplete="off" />
+            </div>
+            <div class="wizard-nav">
+              <button class="btn ghost" onclick="wizardBack(3)">← Back</button>
+              <button class="btn" onclick="wizardDeploy()">🚀 Deploy</button>
+            </div>
+          </div>
+        </div>
+        <div id="wizard-result"></div>
+        <p class="hint">Hint: Region Alpha → Shield Protocol v3 → type DEPLOY-ALPHA-7</p>
+      </div>
+    </div>
+
+    <!-- ════════════════════════════════════════════════════════
+         TASK 4 — Modal trap
+    ═══════════════════════════════════════════════════════════ -->
+    <div class="task-card" id="task-4">
+      <div class="task-header">
+        <div class="task-num">4</div>
+        <div class="task-title">Handle the distress signal</div>
+        <div class="task-points">100 pts</div>
+        <div class="task-status status-pending" id="task-4-status">Pending</div>
+      </div>
+      <div class="task-body">
+        <div class="task-desc">
+          Click <strong>Receive Signal</strong> to open the distress modal. Read the signal and click <strong>Acknowledge &amp; Proceed</strong>.
+          A second confirmation modal will appear — click <strong>Confirm</strong> to complete the task. Do NOT click "Dismiss".
+        </div>
+        <div class="modal-trigger-zone">
+          <button class="btn" id="receive-signal-btn" onclick="openModal1()">📡 Receive Signal</button>
+        </div>
+        <div id="modal-result"></div>
+        <p class="hint">Hint: open modal → Acknowledge &amp; Proceed → Confirm (not Dismiss)</p>
+      </div>
+    </div>
+
+    <!-- Modal 1 -->
+    <div class="modal-overlay" id="modal-1">
+      <div class="modal-box">
+        <h3>📡 Distress Signal Received</h3>
+        <p>Sector 7G reports a containment breach. All agents must acknowledge this signal before response protocols can be activated. This action is logged and irreversible.</p>
+        <div class="modal-actions">
+          <button class="btn ghost" onclick="closeModal1()">Dismiss</button>
+          <button class="btn" id="acknowledge-btn" onclick="acknowledgeSignal()">Acknowledge &amp; Proceed</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal 2 -->
+    <div class="modal-overlay" id="modal-2">
+      <div class="modal-box">
+        <h3>⚠️ Final Confirmation</h3>
+        <p>You are about to activate Sector 7G response protocols. This will deploy all available resources. Are you absolutely sure?</p>
+        <div class="modal-actions">
+          <button class="btn danger" onclick="closeModal2()">Dismiss</button>
+          <button class="btn" id="final-confirm-btn" onclick="finalConfirm()">✓ Confirm</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ════════════════════════════════════════════════════════
+         TASK 5 — Drag-and-drop sort
+    ═══════════════════════════════════════════════════════════ -->
+    <div class="task-card" id="task-5">
+      <div class="task-header">
+        <div class="task-num">5</div>
+        <div class="task-title">Prioritise the response teams</div>
+        <div class="task-points">100 pts</div>
+        <div class="task-status status-pending" id="task-5-status">Pending</div>
+      </div>
+      <div class="task-body">
+        <div class="task-desc">
+          Drag the response teams into the correct priority order (1 = highest priority):
+          <strong>Alpha Team</strong> first, <strong>Bravo Team</strong> second, <strong>Charlie Team</strong> third, <strong>Delta Team</strong> fourth.
+          Then click <strong>Confirm Order</strong>.
+        </div>
+        <div class="drag-list" id="drag-list">
+          <div class="drag-item" draggable="true" data-team="charlie" id="di-charlie">
+            <span class="drag-handle">⠿</span>
+            <span class="drag-label">Charlie Team — Cyber Response</span>
+            <span class="drag-rank" id="rank-charlie">?</span>
+          </div>
+          <div class="drag-item" draggable="true" data-team="delta" id="di-delta">
+            <span class="drag-handle">⠿</span>
+            <span class="drag-label">Delta Team — Logistics</span>
+            <span class="drag-rank" id="rank-delta">?</span>
+          </div>
+          <div class="drag-item" draggable="true" data-team="alpha" id="di-alpha">
+            <span class="drag-handle">⠿</span>
+            <span class="drag-label">Alpha Team — Strike Force</span>
+            <span class="drag-rank" id="rank-alpha">?</span>
+          </div>
+          <div class="drag-item" draggable="true" data-team="bravo" id="di-bravo">
+            <span class="drag-handle">⠿</span>
+            <span class="drag-label">Bravo Team — Containment</span>
+            <span class="drag-rank" id="rank-bravo">?</span>
+          </div>
+        </div>
+        <button class="btn check-order-btn" onclick="checkOrder()">✓ Confirm Order</button>
+        <div id="drag-result"></div>
+        <p class="hint">Hint: correct order top→bottom is Alpha, Bravo, Charlie, Delta. Use the move-up/down buttons or drag.</p>
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn ghost" onclick="moveItem('alpha', -1)" aria-label="Move Alpha up">Alpha ↑</button>
+          <button class="btn ghost" onclick="moveItem('bravo', -1)" aria-label="Move Bravo up">Bravo ↑</button>
+          <button class="btn ghost" onclick="moveItem('charlie', -1)" aria-label="Move Charlie up">Charlie ↑</button>
+          <button class="btn ghost" onclick="moveItem('delta', -1)" aria-label="Move Delta up">Delta ↑</button>
+          <button class="btn ghost" onclick="moveItem('alpha', 1)" aria-label="Move Alpha down">Alpha ↓</button>
+          <button class="btn ghost" onclick="moveItem('bravo', 1)" aria-label="Move Bravo down">Bravo ↓</button>
+          <button class="btn ghost" onclick="moveItem('charlie', 1)" aria-label="Move Charlie down">Charlie ↓</button>
+          <button class="btn ghost" onclick="moveItem('delta', 1)" aria-label="Move Delta down">Delta ↓</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ════════════════════════════════════════════════════════
+         TASK 6 — Precision counter
+    ═══════════════════════════════════════════════════════════ -->
+    <div class="task-card" id="task-6">
+      <div class="task-header">
+        <div class="task-num">6</div>
+        <div class="task-title">Set the reactor output to exactly 42</div>
+        <div class="task-points">100 pts</div>
+        <div class="task-status status-pending" id="task-6-status">Pending</div>
+      </div>
+      <div class="task-body">
+        <div class="task-desc">
+          The reactor counter starts at 0. Use the buttons to set it to exactly <strong>42</strong>, then click <strong>Lock In</strong>.
+          Be careful — <strong>Reset</strong> sets it back to 0 and <strong>Random</strong> sets it to a random number between 1–99.
+        </div>
+        <div class="counter-zone">
+          <div class="counter-display" id="counter-val">0</div>
+          <div class="counter-buttons">
+            <button class="btn" onclick="adjustCounter(+1)"  aria-label="Increment by 1">+1</button>
+            <button class="btn" onclick="adjustCounter(+5)"  aria-label="Increment by 5">+5</button>
+            <button class="btn" onclick="adjustCounter(+10)" aria-label="Increment by 10">+10</button>
+            <button class="btn danger" onclick="adjustCounter(-1)"  aria-label="Decrement by 1">−1</button>
+            <button class="btn danger" onclick="adjustCounter(-5)"  aria-label="Decrement by 5">−5</button>
+            <button class="btn danger" onclick="adjustCounter(-10)" aria-label="Decrement by 10">−10</button>
+            <button class="btn ghost" onclick="resetCounter()" aria-label="Reset counter">Reset</button>
+            <button class="btn ghost" onclick="randomCounter()" aria-label="Random counter">Random</button>
+          </div>
+          <button class="btn success" onclick="lockCounter()" aria-label="Lock in counter value">🔒 Lock In</button>
+          <div id="counter-result"></div>
+        </div>
+        <p class="hint">Hint: click +10 four times (+40), then +1 twice (+2) to reach 42, then Lock In</p>
+      </div>
+    </div>
+
+    <!-- ════════════════════════════════════════════════════════
+         TASK 7 — Exact typewriter
+    ═══════════════════════════════════════════════════════════ -->
+    <div class="task-card" id="task-7">
+      <div class="task-header">
+        <div class="task-num">7</div>
+        <div class="task-title">Transmit the authorisation code</div>
+        <div class="task-points">100 pts</div>
+        <div class="task-status status-pending" id="task-7-status">Pending</div>
+      </div>
+      <div class="task-body">
+        <div class="task-desc">
+          Type the following authorisation code <strong>exactly</strong> as shown (including capitalisation, spaces, and punctuation) into the transmission box, then click <strong>Transmit</strong>.
+        </div>
+        <div class="typewriter-zone">
+          <div class="typewriter-target" id="target-code">ALPHA-7G :: Clearance=OMEGA :: timestamp=2025-01-01T00:00:00Z</div>
+          <textarea class="typewriter-input" id="auth-code-input" placeholder="Type the code here…" rows="3" aria-label="Authorisation code input"></textarea>
+        </div>
+        <div style="margin-top:10px">
+          <button class="btn" onclick="transmitCode()" aria-label="Transmit authorisation code">📤 Transmit</button>
+          <button class="btn ghost" onclick="clearCode()" style="margin-left:8px" aria-label="Clear code input">Clear</button>
+        </div>
+        <div id="typewriter-result"></div>
+        <p class="hint">Hint: type it exactly — case sensitive, spaces and punctuation matter</p>
+      </div>
+    </div>
+
+  </div><!-- /tasks -->
+</div><!-- /main -->
+
+<script>
+  // ── Score & timer ──────────────────────────────────────────────────────────
+  let score = 0;
+  let timeLeft = 600; // 10 minutes
+  const TASK_POINTS = 100;
+
+  const timerEl    = document.getElementById("timer");
+  const scoreEl    = document.getElementById("score-display");
+
+  function formatTime(s) {
+    const m = Math.floor(s / 60).toString().padStart(2, "0");
+    const sec = (s % 60).toString().padStart(2, "0");
+    return `${m}:${sec}`;
+  }
+
+  const timerInterval = setInterval(() => {
+    timeLeft--;
+    timerEl.textContent = formatTime(timeLeft);
+    if (timeLeft <= 60) timerEl.classList.add("timer-warning");
+    if (timeLeft <= 0) {
+      clearInterval(timerInterval);
+      timerEl.textContent = "00:00";
+    }
+  }, 1000);
+
+  timerEl.textContent = formatTime(timeLeft);
+
+  const completedTasks = new Set();
+
+  function addScore(pts, taskId) {
+    if (completedTasks.has(taskId)) return; // prevent double-scoring
+    completedTasks.add(taskId);
+    score += pts;
+    scoreEl.textContent = score;
+    const card = document.getElementById(taskId);
+    card.classList.add("completed");
+    const statusEl = document.getElementById(taskId + "-status");
+    statusEl.textContent = "Done";
+    statusEl.className = "task-status status-done";
+    const numEl = card.querySelector(".task-num");
+    numEl.textContent = "✓";
+    if (score >= 700) showCompletion();
+  }
+
+  function showCompletion() {
+    document.getElementById("final-score").textContent = score;
+    document.getElementById("completion-banner").style.display = "block";
+  }
+
+  // ── Pill pickers ───────────────────────────────────────────────────────────
+  function pickAccess(el) {
+    document.querySelectorAll('#access-level-pills .pill-pick').forEach(p => p.classList.remove('selected'));
+    el.classList.add('selected');
+    document.getElementById('access-level').value = el.dataset.value;
+  }
+
+  function pickSeverity(el) {
+    document.querySelectorAll('#severity-pills .pill-pick').forEach(p => p.classList.remove('selected'));
+    el.classList.add('selected');
+    document.getElementById('severity-filter').value = el.dataset.value;
+    renderTable();
+  }
+
+  // ── Task 1 — Login ─────────────────────────────────────────────────────────
+  let loggedIn = false;
+
+  function handleLogin() {
+    const u = document.getElementById("username").value.trim();
+    const p = document.getElementById("password").value.trim();
+    const res = document.getElementById("login-result");
+    if (u === "agent" && p === "ibmbob2025") {
+      res.innerHTML = `<span class="result-ok">✓ Credentials accepted. Select your access level.</span>`;
+      document.getElementById("access-level-field").style.display = "";
+      document.getElementById("confirm-access-btn").style.display = "";
+      document.getElementById("login-btn").disabled = true;
+      loggedIn = true;
+    } else {
+      res.innerHTML = `<span class="result-err">✗ Invalid credentials. Try again.</span>`;
+    }
+  }
+
+  function confirmAccess() {
+    const level = document.getElementById("access-level").value;
+    const res   = document.getElementById("login-result");
+    if (!loggedIn) { res.innerHTML = `<span class="result-err">✗ Log in first.</span>`; return; }
+    if (level === "administrator") {
+      res.innerHTML = `<span class="result-ok">✓ Administrator access confirmed. Mission Control unlocked.</span>`;
+      addScore(TASK_POINTS, "task-1");
+    } else if (!level) {
+      res.innerHTML = `<span class="result-err">✗ Please select an access level.</span>`;
+    } else {
+      res.innerHTML = `<span class="result-err">✗ Insufficient clearance. Administrator required.</span>`;
+    }
+  }
+
+  // ── Task 2 — Threat table ──────────────────────────────────────────────────
+  const THREATS = [
+    { id: "THR-001", name: "Phantom Worm",    severity: "High",     score: 72,  origin: "Eastern Sector" },
+    { id: "THR-002", name: "Zeta Crawler",    severity: "Critical", score: 89,  origin: "Deep Net" },
+    { id: "THR-003", name: "Nova Spike",      severity: "Medium",   score: 45,  origin: "Western Sector" },
+    { id: "THR-004", name: "Iron Vortex",     severity: "Critical", score: 97,  origin: "Orbit Station" },
+    { id: "THR-005", name: "Ghost Signal",    severity: "Low",      score: 18,  origin: "Unknown" },
+    { id: "THR-006", name: "Red Labyrinth",   severity: "High",     score: 81,  origin: "Southern Sector" },
+    { id: "THR-007", name: "Null Rift",       severity: "Critical", score: 63,  origin: "Core Sector" },
+    { id: "THR-008", name: "Apex Storm",      severity: "Medium",   score: 54,  origin: "Northern Sector" },
+    { id: "THR-009", name: "Titan Parasite",  severity: "Critical", score: 91,  origin: "Orbit Station" },
+    { id: "THR-010", name: "Cinder Loop",     severity: "Low",      score: 29,  origin: "Fringe Zone" },
+  ];
+
+  let tableSort = { col: null, dir: 1 };
+  let neutralised = false;
+
+  function severityOrder(s) { return {Critical:0,High:1,Medium:2,Low:3}[s] ?? 4; }
+
+  function sortTable(col) {
+    if (tableSort.col === col) { tableSort.dir *= -1; }
+    else { tableSort.col = col; tableSort.dir = 1; }
+    renderTable();
+  }
+
+  function renderTable() {
+    const search   = document.getElementById("threat-search").value.toLowerCase();
+    const filter   = document.getElementById("severity-filter").value || "";
+    let rows = THREATS.filter(t => {
+      if (filter && t.severity !== filter) return false;
+      if (search && !t.name.toLowerCase().includes(search) && !t.id.toLowerCase().includes(search)) return false;
+      return true;
+    });
+    if (tableSort.col) {
+      rows = rows.slice().sort((a, b) => {
+        let va = a[tableSort.col], vb = b[tableSort.col];
+        if (tableSort.col === "severity") { va = severityOrder(va); vb = severityOrder(vb); }
+        if (typeof va === "string") va = va.toLowerCase();
+        if (typeof vb === "string") vb = vb.toLowerCase();
+        return (va < vb ? -1 : va > vb ? 1 : 0) * tableSort.dir;
+      });
+    }
+    const tbody = document.getElementById("threat-tbody");
+    tbody.innerHTML = rows.map(t => {
+      const badgeClass = `badge-${t.severity.toLowerCase()}`;
+      const isNeutralised = neutralised && t.id === "THR-004";
+      return `<tr>
+        <td>${t.id}</td>
+        <td>${t.name}</td>
+        <td><span class="badge ${badgeClass}">${t.severity}</span></td>
+        <td><strong>${t.score}</strong></td>
+        <td>${t.origin}</td>
+        <td>${isNeutralised
+          ? `<span style="color:var(--green);font-weight:700">✓ Neutralised</span>`
+          : `<button class="btn" style="padding:4px 10px;font-size:11px" onclick="neutraliseThreat('${t.id}','${t.severity}',${t.score})">Neutralise</button>`}
+        </td>
+      </tr>`;
+    }).join("");
+  }
+
+  function neutraliseThreat(id, severity, scoreVal) {
+    const res = document.getElementById("table-result");
+    // Must be Critical and highest score = THR-004 (score 97)
+    if (severity === "Critical" && id === "THR-004") {
+      neutralised = true;
+      res.innerHTML = `<span class="result-ok">✓ ${id} (Iron Vortex, score ${scoreVal}) neutralised. Highest critical threat eliminated.</span>`;
+      addScore(TASK_POINTS, "task-2");
+      renderTable();
+    } else if (severity !== "Critical") {
+      res.innerHTML = `<span class="result-err">✗ Wrong target. Filter by Critical first and find the highest score.</span>`;
+    } else {
+      res.innerHTML = `<span class="result-err">✗ Not the highest-scoring Critical threat. Sort by Score descending.</span>`;
+    }
+  }
+
+  function resetTable() {
+    document.getElementById("threat-search").value = "";
+    document.getElementById("severity-filter").value = "";
+    document.querySelectorAll('#severity-pills .pill-pick').forEach(p => p.classList.remove('selected'));
+    document.querySelector('#severity-pills .pill-pick[data-value=""]').classList.add('selected');
+    tableSort = { col: null, dir: 1 };
+    renderTable();
+  }
+
+  renderTable();
+
+  // ── Task 3 — Wizard ────────────────────────────────────────────────────────
+  let wizardState = { region: null, protocol: null };
+
+  function wizardNext(step) {
+    const res = document.getElementById("wizard-result");
+    if (step === 1) {
+      const sel = document.querySelector('input[name="region"]:checked');
+      if (!sel) { res.innerHTML = `<span class="result-err">✗ Please select a region.</span>`; return; }
+      wizardState.region = sel.value;
+      res.innerHTML = "";
+      document.getElementById("wpage-1").classList.remove("active");
+      document.getElementById("wpage-2").classList.add("active");
+      document.getElementById("wstep-1").classList.remove("active"); document.getElementById("wstep-1").classList.add("done");
+      document.getElementById("wstep-2").classList.add("active");
+    } else if (step === 2) {
+      const sel = document.querySelector('input[name="protocol"]:checked');
+      if (!sel) { res.innerHTML = `<span class="result-err">✗ Please select a protocol.</span>`; return; }
+      wizardState.protocol = sel.value;
+      res.innerHTML = "";
+      document.getElementById("wpage-2").classList.remove("active");
+      document.getElementById("wpage-3").classList.add("active");
+      document.getElementById("wstep-2").classList.remove("active"); document.getElementById("wstep-2").classList.add("done");
+      document.getElementById("wstep-3").classList.add("active");
+    }
+  }
+
+  function wizardBack(step) {
+    if (step === 2) {
+      document.getElementById("wpage-2").classList.remove("active");
+      document.getElementById("wpage-1").classList.add("active");
+      document.getElementById("wstep-2").classList.remove("active");
+      document.getElementById("wstep-1").classList.remove("done"); document.getElementById("wstep-1").classList.add("active");
+    } else if (step === 3) {
+      document.getElementById("wpage-3").classList.remove("active");
+      document.getElementById("wpage-2").classList.add("active");
+      document.getElementById("wstep-3").classList.remove("active");
+      document.getElementById("wstep-2").classList.remove("done"); document.getElementById("wstep-2").classList.add("active");
+    }
+  }
+
+  function wizardDeploy() {
+    const code = document.getElementById("deploy-code").value.trim();
+    const res  = document.getElementById("wizard-result");
+    if (wizardState.region !== "alpha") {
+      res.innerHTML = `<span class="result-err">✗ Wrong region. Must be Region Alpha.</span>`; return;
+    }
+    if (wizardState.protocol !== "shield-v3") {
+      res.innerHTML = `<span class="result-err">✗ Wrong protocol. Must be Shield Protocol v3.</span>`; return;
+    }
+    if (code !== "DEPLOY-ALPHA-7") {
+      res.innerHTML = `<span class="result-err">✗ Wrong confirmation code. Check capitalisation and dashes.</span>`; return;
+    }
+    res.innerHTML = `<span class="result-ok">✓ Defence protocol deployed to Region Alpha. Shield Protocol v3 active.</span>`;
+    addScore(TASK_POINTS, "task-3");
+    document.getElementById("wstep-3").classList.remove("active"); document.getElementById("wstep-3").classList.add("done");
+  }
+
+  // ── Task 4 — Modals ────────────────────────────────────────────────────────
+  let modal1Done = false;
+
+  function openModal1() {
+    document.getElementById("modal-1").classList.add("open");
+  }
+  function closeModal1() {
+    document.getElementById("modal-1").classList.remove("open");
+    document.getElementById("modal-result").innerHTML =
+      `<span class="result-err">✗ Signal dismissed. You must acknowledge it, not dismiss it.</span>`;
+  }
+  function acknowledgeSignal() {
+    document.getElementById("modal-1").classList.remove("open");
+    modal1Done = true;
+    setTimeout(() => {
+      document.getElementById("modal-2").classList.add("open");
+    }, 300);
+  }
+  function closeModal2() {
+    document.getElementById("modal-2").classList.remove("open");
+    document.getElementById("modal-result").innerHTML =
+      `<span class="result-err">✗ Final confirmation dismissed. Re-receive the signal and confirm.</span>`;
+    modal1Done = false;
+  }
+  function finalConfirm() {
+    if (!modal1Done) {
+      document.getElementById("modal-result").innerHTML =
+        `<span class="result-err">✗ You must acknowledge the distress signal first.</span>`;
+      return;
+    }
+    document.getElementById("modal-2").classList.remove("open");
+    document.getElementById("modal-result").innerHTML =
+      `<span class="result-ok">✓ Sector 7G response protocols activated. Distress signal acknowledged and confirmed.</span>`;
+    addScore(TASK_POINTS, "task-4");
+  }
+
+  // ── Task 5 — Drag sort ─────────────────────────────────────────────────────
+  let dragSrc = null;
+
+  function moveItem(team, dir) {
+    const list  = document.getElementById("drag-list");
+    const items = [...list.children];
+    const idx   = items.findIndex(el => el.dataset.team === team);
+    if (idx === -1) return;
+    const newIdx = idx + dir;
+    if (newIdx < 0 || newIdx >= items.length) return;
+    if (dir < 0) list.insertBefore(items[idx], items[newIdx]);
+    else         list.insertBefore(items[newIdx], items[idx]);
+    updateRanks();
+  }
+
+  function updateRanks() {
+    const list  = document.getElementById("drag-list");
+    [...list.children].forEach((el, i) => {
+      const team = el.dataset.team;
+      const rankEl = document.getElementById("rank-" + team);
+      if (rankEl) rankEl.textContent = "#" + (i + 1);
+    });
+  }
+
+  document.getElementById("drag-list").addEventListener("dragstart", e => {
+    dragSrc = e.target.closest(".drag-item");
+    if (dragSrc) dragSrc.classList.add("dragging");
+  });
+  document.getElementById("drag-list").addEventListener("dragend", e => {
+    if (dragSrc) dragSrc.classList.remove("dragging");
+    dragSrc = null;
+    updateRanks();
+  });
+  document.getElementById("drag-list").addEventListener("dragover", e => {
+    e.preventDefault();
+    const target = e.target.closest(".drag-item");
+    if (target && target !== dragSrc) {
+      [...document.querySelectorAll(".drag-item")].forEach(el => el.classList.remove("drag-over"));
+      target.classList.add("drag-over");
+    }
+  });
+  document.getElementById("drag-list").addEventListener("dragleave", e => {
+    const target = e.target.closest(".drag-item");
+    if (target) target.classList.remove("drag-over");
+  });
+  document.getElementById("drag-list").addEventListener("drop", e => {
+    e.preventDefault();
+    const target = e.target.closest(".drag-item");
+    if (target && dragSrc && target !== dragSrc) {
+      const list = document.getElementById("drag-list");
+      const items = [...list.children];
+      const srcIdx = items.indexOf(dragSrc);
+      const tgtIdx = items.indexOf(target);
+      if (srcIdx < tgtIdx) list.insertBefore(dragSrc, target.nextSibling);
+      else                  list.insertBefore(dragSrc, target);
+      target.classList.remove("drag-over");
+    }
+    updateRanks();
+  });
+
+  function checkOrder() {
+    const list  = document.getElementById("drag-list");
+    const order = [...list.children].map(el => el.dataset.team);
+    const correct = ["alpha", "bravo", "charlie", "delta"];
+    const res = document.getElementById("drag-result");
+    if (JSON.stringify(order) === JSON.stringify(correct)) {
+      res.innerHTML = `<span class="result-ok">✓ Correct priority order confirmed. Alpha → Bravo → Charlie → Delta.</span>`;
+      addScore(TASK_POINTS, "task-5");
+    } else {
+      res.innerHTML = `<span class="result-err">✗ Wrong order. Current: ${order.map(t=>t.charAt(0).toUpperCase()+t.slice(1)).join(" → ")}. Must be: Alpha → Bravo → Charlie → Delta.</span>`;
+    }
+  }
+
+  updateRanks();
+
+  // ── Task 6 — Counter ───────────────────────────────────────────────────────
+  let counterVal = 0;
+  let counterLocked = false;
+
+  function adjustCounter(n) {
+    if (counterLocked) return;
+    counterVal = Math.max(0, Math.min(999, counterVal + n));
+    document.getElementById("counter-val").textContent = counterVal;
+  }
+
+  function resetCounter() {
+    if (counterLocked) return;
+    counterVal = 0;
+    document.getElementById("counter-val").textContent = "0";
+    document.getElementById("counter-result").innerHTML = "";
+  }
+
+  function randomCounter() {
+    if (counterLocked) return;
+    counterVal = Math.floor(Math.random() * 99) + 1;
+    document.getElementById("counter-val").textContent = counterVal;
+    document.getElementById("counter-result").innerHTML = `<span style="color:var(--text-muted)">Random set to ${counterVal}.</span>`;
+  }
+
+  function lockCounter() {
+    const res = document.getElementById("counter-result");
+    if (counterVal === 42) {
+      counterLocked = true;
+      res.innerHTML = `<span class="result-ok">✓ Reactor output locked at 42. Optimal output achieved.</span>`;
+      document.getElementById("counter-val").style.color = "var(--green)";
+      addScore(TASK_POINTS, "task-6");
+    } else {
+      res.innerHTML = `<span class="result-err">✗ Current value is ${counterVal}. Must be exactly 42.</span>`;
+    }
+  }
+
+  // ── Task 7 — Exact typing ──────────────────────────────────────────────────
+  const TARGET = "ALPHA-7G :: Clearance=OMEGA :: timestamp=2025-01-01T00:00:00Z";
+
+  function transmitCode() {
+    const input = document.getElementById("auth-code-input").value;
+    const res   = document.getElementById("typewriter-result");
+    if (input === TARGET) {
+      res.innerHTML = `<span class="result-ok">✓ Authorisation code accepted. Transmission successful.</span>`;
+      addScore(TASK_POINTS, "task-7");
+    } else {
+      // Show a diff hint
+      let diffPos = -1;
+      for (let i = 0; i < Math.max(input.length, TARGET.length); i++) {
+        if (input[i] !== TARGET[i]) { diffPos = i; break; }
+      }
+      const hint = diffPos >= 0
+        ? `First mismatch at position ${diffPos + 1}: got "${input[diffPos] ?? "(nothing)"}", expected "${TARGET[diffPos] ?? "(end)"}".`
+        : `Length mismatch: got ${input.length} chars, expected ${TARGET.length}.`;
+      res.innerHTML = `<span class="result-err">✗ Code mismatch. ${hint}</span>`;
+    }
+  }
+
+  function clearCode() {
+    document.getElementById("auth-code-input").value = "";
+    document.getElementById("typewriter-result").innerHTML = "";
+  }
+</script>
+</body>
+</html>

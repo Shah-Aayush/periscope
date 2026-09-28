@@ -1,0 +1,184 @@
+#!/usr/bin/env node
+/**
+ * Drives the real side panel UI next to the playground page, checks each
+ * view works, and saves screenshots (tests/e2e/out/panel-*.png) for the README.
+ *
+ * Usage (from tests/): node e2e/panel.mjs [--real-bob] [--keep-open]
+ *   --real-bob  use the installed Bob Shell instead of the mock (on a machine with Bob)
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { REPO, EXT_ID, TEST_PIPE, sleep, startServer, launchChrome, stopChrome, loadExtension, cdpConnect, pageTargets } from "./lib.mjs";
+
+const args = new Set(process.argv.slice(2));
+const OUT = path.join(REPO, "tests", "e2e", "out");
+const FX = path.join(REPO, "tests", "e2e", "fixtures");
+fs.mkdirSync(OUT, { recursive: true });
+
+const env = {
+  PERISCOPE_PIPE: TEST_PIPE,
+  ...(args.has("--real-bob") ? {} : {
+    PERISCOPE_CHAT: "bob", PERISCOPE_CHAT_BIN: path.join(FX, process.platform === "win32" ? "bob.cmd" : "bob"),
+    PERISCOPE_MOCK_ANSWER: path.join(FX, "answer-broken.md"),
+    PERISCOPE_MOCK_PLAN: path.join(FX, "plan-ticket.json"),
+  }),
+};
+
+const REAL = args.has("--real-bob");
+// A real model phrases things its own way and needs more time per step.
+const T = (ms) => (REAL ? ms * 8 : ms);
+
+const results = [];
+async function check(name, fn) {
+  const t0 = Date.now();
+  try { const d = await fn(); results.push({ name, ok: true }); console.log(`  PASS ${name} (${Date.now() - t0}ms)${d ? ` - ${d}` : ""}`); }
+  catch (err) { results.push({ name, ok: false }); console.log(`  FAIL ${name}\n       ${err.message}`); }
+}
+const expect = (c, m) => { if (!c) throw new Error(m); };
+
+let chrome, server;
+try {
+  const setup = spawnSync(process.execPath, [path.join(REPO, "scripts", "setup.mjs"), "--clients", "none"], { encoding: "utf8" });
+  expect(setup.status === 0, setup.stdout + setup.stderr);
+  server = await startServer(8765);
+  chrome = await launchChrome({ env });
+  await loadExtension(chrome);
+  await sleep(800);
+
+  // Page under test
+  const blank = (await pageTargets(chrome))[0];
+  const page = await cdpConnect(blank.webSocketDebuggerUrl);
+  await page.send("Page.enable");
+  await page.send("Page.navigate", { url: "http://127.0.0.1:8765/playground/" });
+  await sleep(1500);
+  await page.send("Runtime.evaluate", { expression: "document.querySelector('#load').click()" });
+  await sleep(500);
+
+  // Service worker console, to find the window and open the panel beside it.
+  const sw = (await (await fetch(`http://127.0.0.1:${chrome.port}/json/list`)).json()).find((t) => t.type === "service_worker" && t.url.includes(EXT_ID));
+  const swc = await cdpConnect(sw.webSocketDebuggerUrl);
+  const swEval = async (expr) => (await swc.send("Runtime.evaluate", { expression: `(async()=>{${expr}})()`, awaitPromise: true, returnByValue: true })).result.value;
+  const winId = await swEval(`const [t] = await chrome.tabs.query({url:"http://127.0.0.1:8765/*"}); await chrome.windows.update(t.windowId,{left:0,top:0,width:1100,height:900}); return t.windowId;`);
+  await swEval(`await chrome.windows.create({url: chrome.runtime.getURL("sidebar.html?window=${winId}"), type:"popup", width:420, height:900, left:1100, top:0}); return 1;`);
+  await sleep(1200);
+  const panelT = (await pageTargets(chrome)).find((t) => t.url.includes("sidebar.html"));
+  const panel = await cdpConnect(panelT.webSocketDebuggerUrl);
+  await panel.send("Runtime.enable");
+  await panel.send("Emulation.setDeviceMetricsOverride", { width: 400, height: 860, deviceScaleFactor: 2, mobile: false });
+  await panel.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
+  const pv = async (expr) => {
+    const r = await panel.send("Runtime.evaluate", { expression: `(async()=>{${expr}})()`, awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+    return r.result.value;
+  };
+  const shot = async (name) => {
+    const s = await panel.send("Page.captureScreenshot", { format: "png" });
+    fs.writeFileSync(path.join(OUT, `panel-${name}.png`), Buffer.from(s.data, "base64"));
+  };
+  const waitFor = async (expr, ms = 15000) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) { if (await pv(`return !!(${expr})`)) return; await sleep(150); }
+    throw new Error(`timed out waiting for ${expr}`);
+  };
+
+  console.log("Panel");
+  await check("status turns Ready (helper + Bob Shell)", async () => {
+    await waitFor(`document.querySelector("#status").dataset.state === "ok"`);
+    return await pv(`return document.querySelector("#status-text").textContent`);
+  });
+  await check("welcome shows page context and suggestions", async () => {
+    await waitFor(`document.querySelectorAll(".tile").length === 4`);
+    const title = await pv(`return document.querySelector("#context-title").textContent`);
+    expect(title.includes("Acme"), title);
+    await shot("welcome");
+  });
+
+  await check("Ask: 'What's broken here?' streams a Markdown answer", async () => {
+    await pv(`document.querySelectorAll(".tile")[1].click()`);
+    await waitFor(`document.querySelector(".msg.assistant .body") && document.querySelector(".msg.assistant .body").innerText.length > 40 && !document.querySelector(".msg.assistant .loader") && !document.querySelector("#stop:not([hidden])")`, T(30000));
+    const t = await pv(`return document.querySelector(".msg.assistant .body").innerText`);
+    if (REAL) expect(/500|ticket|image|alt|overflow/i.test(t), t.slice(0, 400));
+    else expect(t.includes("fails to load"), t.slice(0, 300));
+    await shot("ask");
+  });
+
+  await check("Console tab shows the page's error with a badge", async () => {
+    await pv(`document.querySelector("#tab-console").click()`);
+    await sleep(300);
+    const txt = await pv(`return document.querySelector("#console-list").innerText`);
+    expect(txt.includes("Failed to load tickets") || txt.includes("missing-logo"), txt.slice(0, 300));
+    await shot("console");
+  });
+
+  await check("Network tab lists the failed call", async () => {
+    await pv(`document.querySelector("#tab-network").click()`);
+    await sleep(300);
+    const txt = await pv(`return document.querySelector("#network-list").innerText`);
+    expect(txt.includes("/api/tickets?page=2"), txt.slice(0, 400));
+    await shot("network");
+  });
+
+  await check("Act: agent fills and submits the form", async () => {
+    await pv(`document.querySelector("#new-chat").click(); document.querySelector('[data-mode="act"]').click();
+      const i = document.querySelector("#input"); i.value = "Create a high priority ticket for Grace Hopper on the Security team about the VPN outage"; document.querySelector("#send").click();`);
+    // Grab the page mid-action for the README: when the second step (the click
+    // on "Create ticket") starts, the cursor is on its way to the button.
+    await waitFor(`document.querySelectorAll(".step").length >= 2 && document.querySelector(".step.running")`, T(30000)).catch(() => {});
+    await sleep(120);
+    const mid = await page.send("Page.captureScreenshot", { format: "png" });
+    fs.writeFileSync(path.join(OUT, "act-page.png"), Buffer.from(mid.data, "base64"));
+    const finished = REAL
+      ? `!document.querySelector("#stop:not([hidden])") && document.querySelector(".msg.assistant .body") && document.querySelector(".msg.assistant .body").innerText.length > 20`
+      : `!document.querySelector("#stop:not([hidden])") && document.querySelector(".msg.assistant .body") && document.querySelector(".msg.assistant .body").innerText.includes("1043")`;
+    await waitFor(finished, T(60000));
+    const steps = await pv(`return [...document.querySelectorAll(".step")].map(s => s.className + ": " + s.innerText.split("\\n")[0])`);
+    // A real model may take a detour; what matters is that the ticket exists.
+    if (!REAL) expect(steps.length >= 3 && steps.every((s) => s.includes("ok")), steps.join("\n"));
+    const result = await page.send("Runtime.evaluate", { expression: "document.querySelector('#result').textContent", returnByValue: true });
+    expect(result.result.value.includes("Grace Hopper"), result.result.value);
+    await shot("act");
+    return `${steps.length} steps`;
+  });
+
+  await check("Activity tab lists every step with timing", async () => {
+    await pv(`document.querySelector("#tab-activity").click()`);
+    await sleep(200);
+    const n = await pv(`return document.querySelectorAll("#activity-list li").length`);
+    expect(n >= 5, `only ${n} entries`);
+    await shot("activity");
+    return `${n} entries`;
+  });
+
+  await check("Settings drawer shows connection and access", async () => {
+    await pv(`document.querySelector("#open-settings").click()`);
+    await sleep(300);
+    const t = await pv(`return document.querySelector("#conn-info").innerText`);
+    const secretShown = await pv(`document.querySelector("#close-settings").click(); document.querySelector("#tab-console").click(); await new Promise(r=>setTimeout(r,200)); const x = document.querySelector("#console-list").innerText.includes("sk-live-abcdef"); document.querySelector("#open-settings").click(); return x`);
+    expect(!secretShown, "a secret the page logged is shown unredacted in the Console view");
+    expect(t.includes("Connected"), t);
+    await shot("settings");
+    await pv(`document.querySelector("#close-settings").click()`);
+  });
+
+  await check("Dark theme follows the system", async () => {
+    await panel.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+    await pv(`document.querySelector("#tab-chat").click()`);
+    await sleep(300);
+    const bg = await pv(`return getComputedStyle(document.body).backgroundColor`);
+    expect(bg === "rgb(22, 22, 22)", bg);
+    await shot("act-dark");
+    await pv(`document.querySelector("#new-chat").click()`);
+    await sleep(300);
+    await shot("welcome-dark");
+  });
+
+} catch (err) {
+  console.log(`HARNESS ERROR: ${err.stack}`);
+  results.push({ name: "harness", ok: false });
+} finally {
+  const failed = results.filter((r) => !r.ok);
+  console.log(`\n${results.length - failed.length}/${results.length} passed`);
+  if (!args.has("--keep-open")) { await stopChrome(chrome); server?.close(); setTimeout(() => process.exit(failed.length ? 1 : 0), 300); }
+}

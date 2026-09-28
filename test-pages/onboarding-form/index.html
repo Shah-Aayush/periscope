@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AcmeCorp — Employee Onboarding Portal</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, "Segoe UI", system-ui, sans-serif; background: #f4f6fb; color: #1a1a2e; font-size: 15px; line-height: 1.6; }
+    nav { background: #1a1a2e; color: #fff; padding: 0 32px; height: 52px; display: flex; align-items: center; gap: 32px; }
+    .nav-brand { font-size: 1.05rem; font-weight: 700; }
+    .nav-brand span { color: #5c9fff; }
+    .nav-links { display: flex; gap: 24px; font-size: 0.85rem; opacity: 0.7; }
+    .nav-links a { color: inherit; text-decoration: none; }
+    .page-wrap { max-width: 1080px; margin: 28px auto; padding: 0 20px; display: grid; grid-template-columns: 1fr 300px; gap: 24px; }
+    .main-col { display: flex; flex-direction: column; gap: 20px; }
+    .side-col  { display: flex; flex-direction: column; gap: 18px; }
+    .card { background: #fff; border-radius: 10px; border: 1px solid #e5e7eb; padding: 22px 24px; position: relative; }
+    .card-title { font-size: 0.92rem; font-weight: 700; color: #1a1a2e; margin-bottom: 16px; display: flex; align-items: center; gap: 8px; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #5c9fff; flex-shrink: 0; }
+    /* Top-right done badge on cards */
+    .card-done-badge { position: absolute; top: 14px; right: 16px; display: none; align-items: center; gap: 5px; background: #dcfce7; border: 1px solid #86efac; color: #16a34a; font-size: 0.75rem; font-weight: 700; padding: 3px 10px; border-radius: 20px; }
+    .card-done-badge.visible { display: flex; }
+
+    /* Hero */
+    .hero { background: linear-gradient(135deg,#1a1a2e 0%,#16213e 100%); color: #fff; border-radius: 10px; padding: 24px 28px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .hero h2 { font-size: 1.25rem; font-weight: 700; margin-bottom: 6px; }
+    .hero p  { font-size: 0.86rem; opacity: 0.75; max-width: 420px; }
+    .hero-badge { background: #5c9fff22; border: 1px solid #5c9fff55; color: #5c9fff; padding: 6px 14px; border-radius: 20px; font-size: 0.82rem; font-weight: 600; white-space: nowrap; }
+
+    /* Progress score */
+    .score-bar { background: #fff; border-radius: 10px; border: 1px solid #e5e7eb; padding: 16px 24px; display: flex; align-items: center; gap: 16px; }
+    .score-num { font-size: 2rem; font-weight: 800; color: #1a1a2e; line-height: 1; min-width: 48px; }
+    .score-label { font-size: 0.82rem; color: #666; }
+    .score-label strong { display: block; font-size: 0.92rem; color: #1a1a2e; }
+    .score-track { flex: 1; height: 8px; background: #e5e7eb; border-radius: 4px; overflow: hidden; }
+    .score-fill  { height: 100%; background: #5c9fff; border-radius: 4px; transition: width 0.4s ease; }
+
+    /* Checklist */
+    .checklist { list-style: none; display: flex; flex-direction: column; gap: 10px; }
+    .checklist li { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: 7px; background: #f9fafb; border: 1px solid #f0f0f0; }
+    .checklist li.done { opacity: 0.5; text-decoration: line-through; }
+    .check-icon { font-size: 1rem; flex-shrink: 0; margin-top: 2px; }
+    .check-meta { font-size: 0.78rem; color: #888; margin-top: 2px; }
+
+    /* Table */
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    thead th { padding: 8px 10px; text-align: left; font-size: 0.78rem; font-weight: 600; color: #888; border-bottom: 1px solid #e5e7eb; text-transform: uppercase; letter-spacing: 0.5px; }
+    tbody td { padding: 11px 10px; border-bottom: 1px solid #f0f4f8; }
+    tbody tr:last-child td { border-bottom: none; }
+    .avatar { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; color: #fff; font-size: 0.72rem; font-weight: 700; margin-right: 8px; vertical-align: middle; }
+    .status-pill { display: inline-block; padding: 2px 9px; border-radius: 12px; font-size: 0.75rem; font-weight: 600; }
+    .pill-green  { background: #dcfce7; color: #16a34a; }
+    .pill-yellow { background: #fef9c3; color: #a16207; }
+    .pill-blue   { background: #dbeafe; color: #1d4ed8; }
+
+    /* Form */
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .form-group { display: flex; flex-direction: column; gap: 5px; }
+    .form-group.full { grid-column: span 2; }
+    label { font-size: 0.82rem; font-weight: 600; color: #4a5568; }
+    input, textarea { border: 1.5px solid #d1d5db; border-radius: 6px; padding: 9px 11px; font-size: 0.9rem; font-family: inherit; color: #1a1a2e; background: #fff; width: 100%; transition: border-color 0.15s; }
+    input:focus, textarea:focus { outline: none; border-color: #5c9fff; box-shadow: 0 0 0 3px #5c9fff22; }
+    textarea { resize: vertical; }
+    /* Date picker replacement */
+    .date-parts { display: flex; gap: 6px; }
+    .date-parts input { text-align: center; }
+    .date-parts input[data-id="startdate-day"],
+    .date-parts input[data-id="startdate-month"] { width: 64px; flex: none; }
+    .date-parts input[data-id="startdate-year"]  { width: 84px; flex: none; }
+    .date-sep { display: flex; align-items: center; color: #9ca3af; font-size: 1rem; font-weight: 500; padding-bottom: 1px; }
+    /* Inline option group — always visible, one click to select */
+    .custom-select { width: 100%; }
+    .custom-select select { display: none; }
+    .cs-options { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 0; }
+    .cs-option {
+      padding: 6px 13px; font-size: 0.84rem; font-family: inherit; color: #4a5568;
+      background: #f9fafb; border: 1.5px solid #e5e7eb; border-radius: 20px;
+      cursor: pointer; transition: background 0.1s, border-color 0.1s, color 0.1s;
+      user-select: none; white-space: nowrap;
+    }
+    .cs-option:hover  { background: #eff6ff; border-color: #93c5fd; color: #1d4ed8; }
+    .cs-option.selected { background: #dbeafe; border-color: #3b82f6; color: #1d4ed8; font-weight: 700; }
+    .submit-btn { grid-column: span 2; background: #1a1a2e; color: #fff; border: none; border-radius: 7px; padding: 11px 0; font-size: 0.93rem; font-weight: 600; cursor: pointer; transition: background 0.15s; }
+    .submit-btn:hover { background: #0f3460; }
+    .form-success { grid-column: span 2; display: none; background: #dcfce7; border: 1px solid #86efac; color: #15803d; border-radius: 7px; padding: 12px 16px; font-size: 0.88rem; font-weight: 600; text-align: center; }
+    .form-success.visible { display: block; }
+
+    /* Sidebar */
+    .announce { background: #ede9fe; border-radius: 10px; padding: 16px 18px; border: 1px solid #c4b5fd; }
+    .announce h4 { font-size: 0.88rem; font-weight: 700; color: #4c1d95; margin-bottom: 4px; }
+    .announce p  { font-size: 0.82rem; color: #6d28d9; line-height: 1.5; }
+    .quick-links { list-style: none; display: flex; flex-direction: column; gap: 8px; }
+    .quick-links li a { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 7px; background: #f9fafb; border: 1px solid #e5e7eb; text-decoration: none; color: #1a1a2e; font-size: 0.85rem; font-weight: 500; }
+    .quick-links li a:hover { background: #eef2ff; border-color: #c7d2fe; }
+    .link-icon { width: 28px; height: 28px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font-size: 0.9rem; flex-shrink: 0; }
+    .bg-blue { background: #dbeafe; } .bg-green { background: #dcfce7; } .bg-purple { background: #ede9fe; } .bg-orange { background: #ffedd5; }
+  </style>
+</head>
+<body>
+
+<nav>
+  <div class="nav-brand">Acme<span>Corp</span></div>
+  <div class="nav-links">
+    <a id="nav-dashboard" data-id="nav-dashboard" href="#">Dashboard</a>
+    <a id="nav-employees" data-id="nav-employees" href="#">Employees</a>
+    <a id="nav-policies"  data-id="nav-policies"  href="#">Policies</a>
+    <a id="nav-itsetup"   data-id="nav-itsetup"   href="#">IT Setup</a>
+  </div>
+</nav>
+
+<div class="page-wrap">
+  <div class="main-col">
+
+    <!-- Score bar — updates live as form is filled -->
+    <div class="score-bar">
+      <div id="scoreNum" class="score-num">0</div>
+      <div class="score-label">
+        <strong>Form completion score</strong>
+        Fill out the IT Equipment Request below to increase your score
+      </div>
+      <div class="score-track">
+        <div id="scoreFill" class="score-fill" style="width:0%"></div>
+      </div>
+    </div>
+
+    <!-- IT Equipment Request form — first in DOM so it's always in viewport -->
+    <div class="card" id="it-form-card">
+      <div id="it-done-badge" class="card-done-badge">✓ Done</div>
+      <div class="card-title"><span class="dot"></span>IT Equipment Request</div>
+      <form id="itForm" novalidate>
+        <div class="form-grid">
+
+          <div class="form-group">
+            <label for="fname">First Name</label>
+            <input id="fname" data-id="fname" name="fname" type="text" placeholder="Jane" autocomplete="off" />
+          </div>
+
+          <div class="form-group">
+            <label for="lname">Last Name</label>
+            <input id="lname" data-id="lname" name="lname" type="text" placeholder="Smith" autocomplete="off" />
+          </div>
+
+          <div class="form-group">
+            <label for="emp-email">Work Email</label>
+            <input id="emp-email" data-id="emp-email" name="email" type="email" placeholder="jane.smith@acmecorp.com" autocomplete="off" />
+          </div>
+
+          <div class="form-group">
+            <label>Department</label>
+            <div class="custom-select" id="cs-dept" data-id="cs-dept">
+              <select id="dept" name="dept" tabindex="-1" aria-hidden="true">
+                <option value="platform">Platform Engineering</option>
+                <option value="design">Design</option>
+                <option value="infra">Infrastructure</option>
+                <option value="product">Product</option>
+                <option value="sales">Sales</option>
+              </select>
+              <div class="cs-options" role="listbox" aria-label="Department">
+                <span class="cs-option" data-value="platform" data-id="dept-platform" role="option">Platform Engineering</span>
+                <span class="cs-option" data-value="design"   data-id="dept-design"   role="option">Design</span>
+                <span class="cs-option" data-value="infra"    data-id="dept-infra"    role="option">Infrastructure</span>
+                <span class="cs-option" data-value="product"  data-id="dept-product"  role="option">Product</span>
+                <span class="cs-option" data-value="sales"    data-id="dept-sales"    role="option">Sales</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label>Laptop Model</label>
+            <div class="custom-select" id="cs-laptop" data-id="cs-laptop">
+              <select id="laptop" name="laptop" tabindex="-1" aria-hidden="true">
+                <option value="mbp14">MacBook Pro 14"</option>
+                <option value="mbp16">MacBook Pro 16"</option>
+                <option value="dell">Dell XPS 15</option>
+                <option value="thinkpad">ThinkPad X1 Carbon</option>
+              </select>
+              <div class="cs-options" role="listbox" aria-label="Laptop Model">
+                <span class="cs-option" data-value="mbp14"    data-id="laptop-mbp14"    role="option">MacBook Pro 14"</span>
+                <span class="cs-option" data-value="mbp16"    data-id="laptop-mbp16"    role="option">MacBook Pro 16"</span>
+                <span class="cs-option" data-value="dell"     data-id="laptop-dell"     role="option">Dell XPS 15</span>
+                <span class="cs-option" data-value="thinkpad" data-id="laptop-thinkpad" role="option">ThinkPad X1 Carbon</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label>Start Date</label>
+            <!-- Native date input hidden; three plain inputs used so agents can type directly -->
+            <input id="startdate" name="startdate" type="hidden" />
+            <div class="date-parts">
+              <input data-id="startdate-day"   id="startdate-day"   type="number" min="1"  max="31"   placeholder="DD"   aria-label="Day" />
+              <span class="date-sep">/</span>
+              <input data-id="startdate-month" id="startdate-month" type="number" min="1"  max="12"   placeholder="MM"   aria-label="Month" />
+              <span class="date-sep">/</span>
+              <input data-id="startdate-year"  id="startdate-year"  type="number" min="2024" max="2099" placeholder="YYYY" aria-label="Year" />
+            </div>
+          </div>
+
+          <div class="form-group full">
+            <label for="extras">Additional Equipment / Notes</label>
+            <textarea id="extras" data-id="extras" name="extras" rows="3" placeholder="e.g. external monitor, standing desk, USB-C hub…"></textarea>
+          </div>
+
+          <button type="submit" id="submitBtn" data-id="submit-request" class="submit-btn">Submit Request</button>
+
+          <div id="formSuccess" class="form-success">✅ IT Equipment Request submitted successfully! Your laptop will be ready on Day 1.</div>
+
+        </div>
+      </form>
+    </div>
+
+  </div>
+
+  <!-- Sidebar -->
+  <div class="side-col">
+
+    <div class="announce">
+      <h4>🎉 All-hands this Friday</h4>
+      <p>Join the company all-hands at 4 PM in the main auditorium. New hires will be introduced — prepare a 30-second intro!</p>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><span class="dot"></span>Quick Links</div>
+      <ul class="quick-links">
+        <li><a id="link-handbook"    data-id="link-handbook"    href="#"><span class="link-icon bg-blue">📘</span>Employee Handbook</a></li>
+        <li><a id="link-security"    data-id="link-security"    href="#"><span class="link-icon bg-green">🔒</span>Security Policy</a></li>
+        <li><a id="link-it-portal"   data-id="link-it-portal"   href="#"><span class="link-icon bg-purple">💻</span>IT Self-Service Portal</a></li>
+        <li><a id="link-book-room"   data-id="link-book-room"   href="#"><span class="link-icon bg-orange">🗓️</span>Book a Meeting Room</a></li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><span class="dot"></span>FAQ</div>
+      <div style="display:flex;flex-direction:column;gap:14px;">
+        <div>
+          <div style="font-size:0.85rem;font-weight:700;margin-bottom:4px;">When do I get laptop access?</div>
+          <div style="font-size:0.82rem;color:#666;">Your laptop will be pre-configured and ready on Day 1. IT will meet you at reception at 9 AM.</div>
+        </div>
+        <div>
+          <div style="font-size:0.85rem;font-weight:700;margin-bottom:4px;">What is the office wifi password?</div>
+          <div style="font-size:0.82rem;color:#666;">Network: <strong>AcmeGuest</strong> — password: <strong>Welcome2025!</strong></div>
+        </div>
+        <div>
+          <div style="font-size:0.85rem;font-weight:700;margin-bottom:4px;">Who is my IT contact?</div>
+          <div style="font-size:0.82rem;color:#666;">IT helpdesk: it-help@acmecorp.com or Slack <strong>#it-support</strong>.</div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<script>
+  // ── Inline option group wiring — always visible, single click to pick ────
+  document.querySelectorAll('.custom-select').forEach(function(cs) {
+    const hidden = cs.querySelector('select');
+
+    cs.querySelectorAll('.cs-option').forEach(function(opt) {
+      opt.addEventListener('click', function() {
+        // Deselect siblings
+        cs.querySelectorAll('.cs-option').forEach(o => o.classList.remove('selected'));
+        // Select this one
+        opt.classList.add('selected');
+        // Sync hidden select & fire change for score tracker
+        hidden.value = opt.dataset.value;
+        hidden.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    });
+  });
+
+  // ── Date parts → hidden startdate ────────────────────────────────────────
+  function syncDate() {
+    const d = document.getElementById('startdate-day').value.padStart(2,'0');
+    const m = document.getElementById('startdate-month').value.padStart(2,'0');
+    const y = document.getElementById('startdate-year').value;
+    const hidden = document.getElementById('startdate');
+    if (d && m && y && y.length === 4) {
+      hidden.value = y + '-' + m + '-' + d;
+    } else {
+      hidden.value = '';
+    }
+    hidden.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  ['startdate-day','startdate-month','startdate-year'].forEach(function(id) {
+    document.getElementById(id).addEventListener('input', syncDate);
+  });
+
+  // ── Score tracker — updates live as fields are filled ──────────────────────
+  const FIELDS = ['fname','lname','emp-email','dept','laptop','startdate','extras'];
+  const scoreNum  = document.getElementById('scoreNum');
+  const scoreFill = document.getElementById('scoreFill');
+
+  function updateScore() {
+    const filled = FIELDS.filter(id => {
+      const el = document.getElementById(id);
+      return el && el.value && el.value.trim() !== '';
+    }).length;
+    const pct = Math.round((filled / FIELDS.length) * 100);
+    scoreNum.textContent  = pct;
+    scoreFill.style.width = pct + '%';
+  }
+
+  FIELDS.forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener('input',  updateScore);
+      el.addEventListener('change', updateScore);
+    }
+  });
+
+  // Run once on load
+  updateScore();
+
+  // ── Form submission ────────────────────────────────────────────────────────
+  document.getElementById('itForm').addEventListener('submit', function(e) {
+    e.preventDefault();
+    // Show success message
+    const success = document.getElementById('formSuccess');
+    success.classList.add('visible');
+    // Mark card top-right badge as done
+    const doneBadge = document.getElementById('it-done-badge');
+    if (doneBadge) doneBadge.classList.add('visible');
+    // Push score to 100
+    scoreNum.textContent  = 100;
+    scoreFill.style.width = '100%';
+    // Disable the submit button
+    document.getElementById('submitBtn').disabled = true;
+    document.getElementById('submitBtn').textContent = 'Submitted ✓';
+    // Scroll success into view
+    success.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  });
+</script>
+
+</body>
+</html>

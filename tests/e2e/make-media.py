@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""
+Builds README media from the e2e runs. Needs Pillow (pip install pillow).
+
+  python e2e/make-media.py images [--out ../docs/images]   composites from e2e/out/*.png
+  python e2e/make-media.py demo   [--out ../docs/images]   demo.gif from e2e/out/demo/
+
+Run `node e2e/run.mjs --shots && node e2e/panel.mjs` first for images,
+and `node e2e/demo.mjs` for the demo.
+"""
+import json
+import os
+import sys
+from PIL import Image, ImageDraw, ImageFont
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "out")
+REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
+FONTS = os.path.join(REPO, "extension", "fonts")
+
+
+def arg(name, default):
+    return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
+
+
+def load(name):
+    return Image.open(os.path.join(OUT, name)).convert("RGB")
+
+
+def row(imgs, h, gap=24, pad=24, bg=(244, 244, 244)):
+    rs = [i.resize((round(i.width * h / i.height), h), Image.LANCZOS) for i in imgs]
+    c = Image.new("RGB", (sum(r.width for r in rs) + gap * (len(rs) - 1) + pad * 2, h + pad * 2), bg)
+    x = pad
+    for r in rs:
+        c.paste(r, (x, pad))
+        x += r.width + gap
+    return c
+
+
+def save(img, dest, maxw):
+    img.thumbnail((maxw, maxw), Image.LANCZOS)
+    img.save(dest, optimize=True)
+    print("wrote", dest)
+
+
+def images(dest):
+    os.makedirs(dest, exist_ok=True)
+    save(row([load("act-page.png"), load("panel-act.png")], 900), os.path.join(dest, "hero.png"), 1800)
+    save(row([load("panel-welcome.png"), load("panel-welcome-dark.png")], 900), os.path.join(dest, "panel-themes.png"), 1000)
+    save(row([load("panel-console.png"), load("panel-network.png"), load("panel-ask.png")], 900), os.path.join(dest, "debugging.png"), 1500)
+    save(row([load("panel-activity.png"), load("panel-settings.png")], 900), os.path.join(dest, "activity-settings.png"), 1000)
+    for n in ["cursor-in-action.png", "handoff.png", "highlight.png"]:
+        save(load(n), os.path.join(dest, n), 1400)
+
+
+def demo(dest, fps=8, width=1280):
+    src = os.path.join(OUT, "demo")
+    tl = json.load(open(os.path.join(src, "timeline.json"), encoding="utf8"))
+    scenes = tl["scenes"]
+    end = next((s["t"] for s in scenes if s["caption"] == "end"), max(f["t"] for f in tl["page"]))
+    start = scenes[0]["t"]
+    bold = ImageFont.truetype(os.path.join(FONTS, "IBMPlexSans-SemiBold-Latin1.woff2"), 30)
+    small = ImageFont.truetype(os.path.join(FONTS, "IBMPlexSans-Regular-Latin1.woff2"), 18)
+    note = "Recorded live. Model replies are scripted so the demo is repeatable."
+
+    def latest(frames, t):
+        best = None
+        for f in frames:
+            if f["t"] <= t:
+                best = f
+            else:
+                break
+        return best or frames[0]
+
+    cache = {}
+
+    def frame_img(f):
+        if f["file"] not in cache:
+            cache.clear()
+            cache[f["file"]] = Image.open(os.path.join(src, f["file"])).convert("RGB")
+        return cache[f["file"]]
+
+    # Fixed layout: screencast frames can change size mid-run, and a GIF whose
+    # frames differ in size leaves stale pixels behind.
+    W, H, bar, pad = 1600, 900, 64, 16
+    box_h = H - bar - 2 * pad
+    panel_w = round(box_h * 400 / 820)
+    page_w = W - panel_w - 3 * pad
+
+    def fit(img, w, h):
+        img = img.copy()
+        img.thumbnail((w, h), Image.LANCZOS)
+        return img
+
+    out_frames = []
+    t = start
+    step = 1000 / fps
+    while t <= end:
+        page = fit(frame_img(latest(tl["page"], t)), page_w, box_h)
+        panel = fit(Image.open(os.path.join(src, latest(tl["panel"], t)["file"])).convert("RGB"), panel_w, box_h)
+        canvas = Image.new("RGB", (W, H), (22, 22, 22))
+        canvas.paste(Image.new("RGB", (W, H - bar), (224, 224, 224)), (0, bar))
+        canvas.paste(page, (pad, bar + pad))
+        canvas.paste(panel, (W - pad - panel_w, bar + pad))
+        d = ImageDraw.Draw(canvas)
+        caption = [s for s in scenes if s["t"] <= t and s["caption"] != "end"]
+        d.rectangle([0, 0, 8, bar], fill=(15, 98, 254))
+        d.text((28, bar / 2), caption[-1]["caption"] if caption else "", font=bold, fill=(244, 244, 244), anchor="lm")
+        d.text((W - 24, bar / 2), note, font=small, fill=(168, 168, 168), anchor="rm")
+        out_frames.append(canvas.resize((width, round(H * width / W)), Image.LANCZOS))
+        t += step
+
+    # One shared palette keeps colours stable between frames and the file small.
+    sample = Image.new("RGB", (out_frames[0].width, out_frames[0].height * 4))
+    for i, k in enumerate([0, len(out_frames) // 3, 2 * len(out_frames) // 3, len(out_frames) - 1]):
+        sample.paste(out_frames[k], (0, out_frames[0].height * i))
+    pal = sample.quantize(colors=128, method=Image.Quantize.MEDIANCUT)
+    frames = [f.quantize(palette=pal, dither=Image.Dither.NONE) for f in out_frames]
+    durations = [round(step)] * len(frames)
+    durations[-1] = 2500
+    os.makedirs(dest, exist_ok=True)
+    gif = os.path.join(dest, "demo.gif")
+    frames[0].save(gif, save_all=True, append_images=frames[1:], duration=durations, loop=0, optimize=True, disposal=1)
+    print(f"wrote {gif}: {len(frames)} frames, {os.path.getsize(gif) / 1e6:.1f} MB")
+
+    ffmpeg = os.environ.get("FFMPEG")
+    if ffmpeg:
+        tmp = os.path.join(src, "video")
+        os.makedirs(tmp, exist_ok=True)
+        for i, f in enumerate(out_frames):
+            f.save(os.path.join(tmp, f"{i:05d}.png"))
+        webm = os.path.join(dest, "demo.webm")
+        os.system(f'"{ffmpeg}" -y -loglevel error -framerate {fps} -i "{tmp}/%05d.png" -c:v libvpx -b:v 2M "{webm}"')
+        print("wrote", webm)
+
+
+if __name__ == "__main__":
+    what = sys.argv[1] if len(sys.argv) > 1 else ""
+    dest = os.path.abspath(arg("--out", os.path.join(REPO, "docs", "images")))
+    if what == "images":
+        images(dest)
+    elif what == "demo":
+        demo(dest)
+    else:
+        print(__doc__)
+        sys.exit(1)

@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bob DevTools Test Page</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+  <header class="site-header">
+    <div class="logo">⬡ BobTest</div>
+    <nav class="nav">
+      <a href="#hero">Home</a>
+      <a href="#cards">Components</a>
+      <a href="#form">Form</a>
+      <a href="#errors">Errors</a>
+    </nav>
+  </header>
+
+  <!-- ── Hero ─────────────────────────────────────────────────── -->
+  <section id="hero" class="hero">
+    <h1 class="hero-title">Bob AI Web Dev Test Page</h1>
+    <p class="hero-sub">
+      This page intentionally contains broken layouts, console errors,
+      and accessibility issues for testing the Bob browser extension.
+    </p>
+    <div class="hero-buttons">
+      <button class="btn-primary" onclick="triggerErrors()">Fire Console Errors</button>
+      <button class="btn-secondary" onclick="triggerWarnings()">Fire Warnings</button>
+      <button class="btn-secondary" onclick="triggerPromiseRejection()">Unhandled Promise</button>
+    </div>
+  </section>
+
+  <!-- ── Cards (broken layout) ────────────────────────────────── -->
+  <section id="cards" class="section">
+    <h2 class="section-title">Component Gallery</h2>
+    <p class="section-sub">Some cards have intentional CSS issues — right-click them to inspect with Bob.</p>
+    <div class="card-grid">
+
+      <div class="card card-ok">
+        <div class="card-badge">OK</div>
+        <h3>Normal Card</h3>
+        <p>This card has correct styles and no issues.</p>
+        <button class="btn-small" aria-label="View normal card details">View details</button>
+      </div>
+
+      <div class="card card-overflow">
+        <div class="card-badge badge-warn">Overflow</div>
+        <h3>Overflow Bug</h3>
+        <p>ThisCardHasAVeryLongWordThatBreaksTheLayoutBecauseNoOverflowWrapIsSet and the text spills outside the box boundary making it unreadable on narrow screens.</p>
+        <button class="btn-small">View details</button>
+      </div>
+
+      <div class="card card-zindex">
+        <div class="card-badge badge-error">Z-Index</div>
+        <h3 style="position:relative;z-index:-1;color:#fff">Buried Heading</h3>
+        <p>The heading above has z-index:-1 and is invisible behind the card background.</p>
+        <button class="btn-small">View details</button>
+      </div>
+
+      <div class="card card-contrast">
+        <div class="card-badge badge-warn">Contrast</div>
+        <h3>Low Contrast</h3>
+        <p style="color:#c8c8c8;background:#e0e0e0;padding:4px;border-radius:4px">
+          This text has a contrast ratio below WCAG AA (1.3:1). It's very hard to read.
+        </p>
+        <button class="btn-small">View details</button>
+      </div>
+
+      <div class="card card-missing-alt">
+        <div class="card-badge badge-error">A11y</div>
+        <h3>Missing Alt Text</h3>
+        <!-- Intentional: img with no alt -->
+        <img src="https://placekitten.com/200/80" width="200" height="80" />
+        <p>The image above has no alt attribute — accessibility violation.</p>
+      </div>
+
+      <div class="card card-broken-flex">
+        <div class="card-badge badge-warn">Flex Bug</div>
+        <h3>Broken Flexbox</h3>
+        <div class="broken-flex">
+          <span>Item A</span>
+          <span>Item B</span>
+          <span>Item C — this item has a very long label that doesn't wrap</span>
+        </div>
+        <p>Flex container has no <code>flex-wrap</code> so items overflow.</p>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ── Form (broken validation) ─────────────────────────────── -->
+  <section id="form" class="section section-alt">
+    <h2 class="section-title">Broken Form</h2>
+    <p class="section-sub">This form has missing labels, broken validation, and a JS error on submit.</p>
+    <form id="test-form" class="test-form" onsubmit="return handleSubmit(event)">
+      <!-- Intentional: input with no associated label -->
+      <input type="text" id="username" placeholder="Username (no label)" class="form-input" />
+
+      <label for="email" class="form-label">Email</label>
+      <input type="text" id="email" placeholder="not-an-email-input" class="form-input" />
+
+      <label for="score" class="form-label">Score (expects number)</label>
+      <!-- Intentional: type=text instead of number -->
+      <input type="text" id="score" placeholder="Enter a number" class="form-input" />
+
+      <button type="submit" class="btn-primary" style="margin-top:12px">Submit (will throw)</button>
+    </form>
+  </section>
+
+  <!-- ── Error trigger panel ───────────────────────────────────── -->
+  <section id="errors" class="section">
+    <h2 class="section-title">Error Triggers</h2>
+    <p class="section-sub">Click buttons to fire specific errors into the console. Watch the Bob sidebar Errors tab.</p>
+    <div class="error-grid">
+
+      <div class="error-card">
+        <code>TypeError</code>
+        <p>Calls a method on <code>undefined</code>.</p>
+        <button class="btn-small btn-red" onclick="throwTypeError()">Trigger</button>
+      </div>
+
+      <div class="error-card">
+        <code>ReferenceError</code>
+        <p>Accesses an undeclared variable.</p>
+        <button class="btn-small btn-red" onclick="throwReferenceError()">Trigger</button>
+      </div>
+
+      <div class="error-card">
+        <code>console.error()</code>
+        <p>Direct console error call.</p>
+        <button class="btn-small btn-red" onclick="throwConsoleError()">Trigger</button>
+      </div>
+
+      <div class="error-card">
+        <code>console.warn()</code>
+        <p>Direct console warning call.</p>
+        <button class="btn-small btn-yellow" onclick="throwConsoleWarn()">Trigger</button>
+      </div>
+
+      <div class="error-card">
+        <code>fetch() 404</code>
+        <p>Fetches a URL that doesn't exist.</p>
+        <button class="btn-small btn-red" onclick="throwFetchError()">Trigger</button>
+      </div>
+
+      <div class="error-card">
+        <code>JSON.parse()</code>
+        <p>Parses malformed JSON.</p>
+        <button class="btn-small btn-red" onclick="throwJsonError()">Trigger</button>
+      </div>
+
+    </div>
+  </section>
+
+  <footer class="site-footer">
+    <p>Bob AI Web Dev Test Page · For extension testing only</p>
+  </footer>
+
+  <script src="errors.js"></script>
+</body>
+</html>

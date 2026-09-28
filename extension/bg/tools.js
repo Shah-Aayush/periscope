@@ -1,0 +1,833 @@
+/**
+ * bg/tools.js: the browser tools, run inside the service worker.
+ *
+ * Both callers use this one implementation:
+ *   - MCP clients (the IDE agent), through MCP server -> native host -> BRIDGE_CALL
+ *   - the side panel's own agent, through chrome.runtime messages
+ * so anything that works from the IDE works from the panel and vice versa.
+ *
+ * Every tool returns an MCP CallToolResult: { content: [...], isError? }.
+ */
+
+import "../security.js";
+import * as cdp from "./cdp.js";
+import * as capture from "./capture.js";
+
+const Sec = globalThis.PeriscopeSecurity;
+
+// ── State ────────────────────────────────────────────────────────────────────
+
+const DEFAULT_SETTINGS = {
+  ideAccess: "full", // "full" | "read" | "off"
+  allowScripts: true, // browser_evaluate
+  showCursor: true,
+  blockedSites: [], // hostnames the assistant may never touch
+  confirmActions: false, // panel Act mode asks before each action
+};
+
+let workingTabId = null;
+let paused = false;
+const activity = []; // recent tool calls, newest last
+const activityListeners = new Set();
+
+chrome.storage.session.get(["slWorkingTab", "slPaused"]).then((r) => {
+  if (r.slWorkingTab != null) workingTabId = r.slWorkingTab;
+  if (r.slPaused) paused = true;
+}).catch(() => {});
+
+let settingsCache = null;
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.periscopeSettings) settingsCache = null;
+});
+
+export async function getSettings() {
+  if (settingsCache) return settingsCache;
+  const r = await chrome.storage.local.get("periscopeSettings");
+  settingsCache = { ...DEFAULT_SETTINGS, ...(r.periscopeSettings ?? {}) };
+  return settingsCache;
+}
+
+export async function saveSettings(patch) {
+  const next = { ...(await getSettings()), ...patch };
+  settingsCache = next;
+  await chrome.storage.local.set({ periscopeSettings: next });
+  return next;
+}
+
+export function isPaused() { return paused; }
+
+let brandCache = null;
+/** Display names from brand.json (assistant, agent, ...). */
+export async function getBrand() {
+  if (!brandCache) {
+    try { brandCache = await (await fetch(chrome.runtime.getURL("brand.json"))).json(); }
+    catch { brandCache = { assistant: "Periscope", agent: "the agent" }; }
+  }
+  return brandCache;
+}
+
+export async function setPaused(p) {
+  paused = !!p;
+  chrome.storage.session.set({ slPaused: paused }).catch(() => {});
+  if (workingTabId != null) runInPage(workingTabId, "overlay.setPaused", { paused, who: (await getBrand()).assistant }).catch(() => {});
+  notifyActivity({ kind: "paused", paused });
+}
+
+export function getActivity() { return activity.slice(); }
+export function onActivity(fn) { activityListeners.add(fn); }
+function notifyActivity(evt) { for (const fn of activityListeners) { try { fn(evt); } catch {} } }
+
+function setWorkingTab(id) {
+  workingTabId = id;
+  chrome.storage.session.set({ slWorkingTab: id }).catch(() => {});
+}
+
+// ── Result helpers ───────────────────────────────────────────────────────────
+
+const text = (t) => ({ content: [{ type: "text", text: t }] });
+const fail = (t) => ({ content: [{ type: "text", text: t }], isError: true });
+
+class ToolError extends Error {}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ── Tabs ─────────────────────────────────────────────────────────────────────
+
+const RESTRICTED = /^(chrome|chrome-extension|edge|brave|about|devtools|view-source|chrome-search|chrome-untrusted):/i;
+const STORE = /^https:\/\/(chromewebstore\.google\.com|chrome\.google\.com\/webstore)/i;
+
+function hostOf(url) { try { return new URL(url).hostname; } catch { return ""; } }
+
+async function resolveTab(args = {}) {
+  if (args.tabId != null) {
+    const tab = await chrome.tabs.get(Number(args.tabId)).catch(() => null);
+    if (!tab) throw new ToolError(`No tab with id ${args.tabId}. Call browser_tabs to list tabs.`);
+    return tab;
+  }
+  if (workingTabId != null) {
+    const tab = await chrome.tabs.get(workingTabId).catch(() => null);
+    if (tab) return tab;
+  }
+  const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true, windowType: "normal" });
+  if (active) return active;
+  const [any] = await chrome.tabs.query({ active: true, windowType: "normal" });
+  if (any) return any;
+  throw new ToolError("No browser tab is open. Use browser_tabs with action \"new\".");
+}
+
+function assertScriptable(tab) {
+  const url = tab.url || tab.pendingUrl || "";
+  if (RESTRICTED.test(url) || STORE.test(url)) {
+    throw new ToolError(`Chrome does not let extensions work on ${url.split("?")[0]}. Navigate to a normal web page first.`);
+  }
+}
+
+async function waitForLoad(tabId, timeoutMs = 30000) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab || tab.status === "complete") return;
+  await new Promise((resolve) => {
+    const done = () => { chrome.tabs.onUpdated.removeListener(onUpd); clearTimeout(t); resolve(); };
+    const onUpd = (id, info) => { if (id === tabId && info.status === "complete") done(); };
+    const t = setTimeout(done, timeoutMs);
+    chrome.tabs.onUpdated.addListener(onUpd);
+  });
+}
+
+// ── Running code in the page ─────────────────────────────────────────────────
+
+async function execOnce(tabId, path, arg) {
+  const [res] = await chrome.scripting.executeScript({
+    target: { tabId, frameIds: [0] },
+    world: "ISOLATED",
+    func: (p, a) => {
+      const sl = globalThis.__periscope;
+      if (!sl) return { __missing: true };
+      const parts = p.split(".");
+      const name = parts.pop();
+      const owner = parts.reduce((o, k) => o[k], sl);
+      return owner[name](a);
+    },
+    args: [path, arg ?? {}],
+  });
+  return res?.result;
+}
+
+/** Call a function on globalThis.__periscope in the tab, injecting it if needed. */
+export async function runInPage(tabId, path, arg, { timeoutMs = 20000 } = {}) {
+  const attempt = async () => {
+    let result = await execOnce(tabId, path, arg);
+    if (result?.__missing) {
+      // Tabs opened before the extension was installed or reloaded.
+      await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: ["security.js", "content-agent.js"] });
+      result = await execOnce(tabId, path, arg);
+    }
+    return result;
+  };
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const d = cdp.pendingDialog(tabId);
+      reject(new ToolError(d
+        ? `A JavaScript ${d.type} is blocking the page: "${d.message}". Call browser_handle_dialog.`
+        : "The page did not respond. It may be busy or showing a dialog; try browser_handle_dialog or browser_screenshot."));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([attempt(), timeout]);
+  } catch (err) {
+    if (err instanceof ToolError) throw err;
+    const msg = err.message || String(err);
+    if (/Cannot access contents of url "file:/i.test(msg) || /file:\/\//.test(msg)) {
+      throw new ToolError("To work on file:// pages, turn on \"Allow access to file URLs\" for Periscope in chrome://extensions.");
+    }
+    if (/Frame with ID 0 was removed|No frame with id|frame was removed/i.test(msg)) {
+      throw new ToolError("The page navigated while Periscope was working on it. Try again.");
+    }
+    throw new ToolError(msg);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function showCursor(tabId, point, label, busy = false) {
+  const settings = await getSettings();
+  if (!settings.showCursor) return;
+  try {
+    const who = (await getBrand()).assistant;
+    const r = await runInPage(tabId, "overlay.moveTo", { x: point.x, y: point.y, text: label, busy, who }, { timeoutMs: 3000 });
+    if (r?.ms) await sleep(r.ms + 30);
+  } catch {}
+}
+async function cursorClick(tabId, point) { try { await runInPage(tabId, "overlay.click", point, { timeoutMs: 2000 }); } catch {} }
+async function cursorDone(tabId) { try { await runInPage(tabId, "overlay.done", {}, { timeoutMs: 2000 }); } catch {} }
+
+// CDP input is preferred; if chrome.debugger is blocked (enterprise policy) we
+// fall back to synthetic DOM events, which work for most, not all, pages.
+let debuggerBlocked = false;
+async function useCdp(tabId) {
+  if (debuggerBlocked) return false;
+  try { await cdp.attach(tabId); return true; }
+  catch (err) {
+    if (/policy|not allowed|Cannot attach/i.test(err.message)) debuggerBlocked = true;
+    return false;
+  }
+}
+
+async function targetOf(tabId, args, verb) {
+  const t = await runInPage(tabId, "target", { ref: args.ref, selector: args.selector });
+  if (!t?.ok) throw new ToolError(t?.error ?? `Could not find the element to ${verb}.`);
+  if (t.coveredBy) {
+    throw new ToolError(`${t.label} is covered by ${t.coveredBy}, so a click would land on that instead. Close or scroll past it first (for example a cookie banner or dialog), then retry.`);
+  }
+  return t;
+}
+
+async function afterAction(tabId, beforeUrl) {
+  await sleep(250);
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab) return "The tab closed.";
+  if (tab.status === "loading") { await waitForLoad(tabId, 15000); }
+  const now = await chrome.tabs.get(tabId).catch(() => null);
+  if (now && now.url !== beforeUrl) return `Page is now ${now.title ? `"${now.title}" ` : ""}${now.url}. Refs from before are no longer valid; take a new snapshot.`;
+  return "";
+}
+
+// ── Access control ───────────────────────────────────────────────────────────
+
+const READ_ONLY = new Set([
+  "browser_status", "browser_snapshot", "browser_get_text", "browser_find", "browser_screenshot", "browser_console",
+  "browser_network", "browser_network_request", "browser_wait_for", "browser_highlight", "browser_audit",
+]);
+
+async function checkAccess(name, args, source) {
+  if (name === "browser_status") return;
+  if (paused) throw new ToolError("The user paused Periscope. Ask them to click Resume on the page banner or in the Periscope panel, then try again.");
+  const settings = await getSettings();
+  if (source === "ide") {
+    if (settings.ideAccess === "off") throw new ToolError("Agent access is turned off in Periscope settings. Ask the user to enable it.");
+    const readOnly = READ_ONLY.has(name) || (name === "browser_tabs" && (args.action ?? "list") === "list");
+    if (settings.ideAccess === "read" && !readOnly) throw new ToolError(`Periscope is set to read-only for agents, so ${name} is not allowed. Ask the user to allow full access in Periscope settings.`);
+  }
+  return settings;
+}
+
+function isBlocked(url, settings) {
+  const host = hostOf(url);
+  return !!host && (settings?.blockedSites ?? []).some((h) => host === h || host.endsWith(`.${h}`));
+}
+
+async function checkSite(tab, settings) {
+  if (isBlocked(tab.url, settings)) throw new ToolError(`The user has blocked Periscope on ${hostOf(tab.url)}.`);
+}
+
+/** For tools that open a URL: the destination must not be blocked either. */
+async function checkDestination(url, settings) {
+  if (isBlocked(url, settings ?? (await getSettings()))) throw new ToolError(`The user has blocked Periscope on ${hostOf(url)}, so it will not open that page.`);
+}
+
+// ── Tool implementations ─────────────────────────────────────────────────────
+
+const tools = {
+  async browser_status() {
+    const settings = await getSettings();
+    let tab = null;
+    try { tab = await resolveTab({}); } catch {}
+    const tabs = await chrome.tabs.query({});
+    return text([
+      "Connected: yes",
+      `Extension: Periscope ${chrome.runtime.getManifest().version}`,
+      `Paused by user: ${paused ? "yes" : "no"}`,
+      `Agent access: ${settings.ideAccess}`,
+      `Working tab: ${tab ? `[${tab.id}] ${tab.title || "(untitled)"} ${tab.url}` : "none"}`,
+      `Open tabs: ${tabs.length}`,
+      debuggerBlocked ? "Note: chrome.debugger is blocked here, so clicks and typing use DOM events." : "",
+    ].filter(Boolean).join("\n"));
+  },
+
+  async browser_tabs(args, settings) {
+    const action = args.action ?? "list";
+    if (action === "new") {
+      const url = args.url ? normalizeUrl(args.url) : "about:blank";
+      await checkDestination(url, settings);
+      const tab = await chrome.tabs.create({ url, active: true });
+      setWorkingTab(tab.id);
+      await waitForLoad(tab.id);
+      const t = await chrome.tabs.get(tab.id);
+      return text(`Opened tab [${t.id}] ${t.title || ""} ${t.url || url}. It is now the working tab.`);
+    }
+    if (action === "select") {
+      if (args.tabId == null) throw new ToolError("Pass tabId to select a tab.");
+      const tab = await chrome.tabs.update(Number(args.tabId), { active: true });
+      await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+      setWorkingTab(tab.id);
+      return text(`Working tab is now [${tab.id}] ${tab.title} ${tab.url}.`);
+    }
+    if (action === "close") {
+      const tab = await resolveTab(args);
+      await chrome.tabs.remove(tab.id);
+      if (workingTabId === tab.id) setWorkingTab(null);
+      return text(`Closed tab [${tab.id}] ${tab.title}.`);
+    }
+    const tabs = await chrome.tabs.query({});
+    let working = null;
+    try { working = (await resolveTab({})).id; } catch {}
+    const lines = tabs.map((t) => `- [${t.id}] ${t.title || "(untitled)"} ${t.url}${t.active ? " (active)" : ""}${t.id === working ? " (working)" : ""}`);
+    return text(`${tabs.length} tabs:\n${lines.join("\n")}`);
+  },
+
+  async browser_navigate(args, settings) {
+    const tab = await resolveTab(args);
+    setWorkingTab(tab.id);
+    const target = String(args.url ?? "").trim();
+    if (!target) throw new ToolError("Pass a url.");
+    if (!["back", "forward", "reload"].includes(target)) await checkDestination(normalizeUrl(target), settings);
+    if (target === "back") await chrome.tabs.goBack(tab.id);
+    else if (target === "forward") await chrome.tabs.goForward(tab.id);
+    else if (target === "reload") await chrome.tabs.reload(tab.id);
+    else await chrome.tabs.update(tab.id, { url: normalizeUrl(target) });
+    await sleep(150);
+    await waitForLoad(tab.id);
+    const t = await chrome.tabs.get(tab.id);
+    if (isBlocked(t.url, settings ?? (await getSettings()))) {
+      throw new ToolError(`That page is on ${hostOf(t.url)}, which the user has blocked. Periscope will not read or act on it.`);
+    }
+    return text(`Loaded "${t.title || "(untitled)"}" ${t.url}\nCall browser_snapshot to see the page.`);
+  },
+
+  async browser_snapshot(args) {
+    const tab = await resolveTab(args);
+    assertScriptable(tab);
+    setWorkingTab(tab.id);
+    const out = await runInPage(tab.id, "snapshot", { filter: args.filter ?? "all", maxChars: clampNum(args.maxChars, 1000, 200000, 20000) });
+    return text(`${out}\nTab id: ${tab.id}`);
+  },
+
+  async browser_get_text(args) {
+    const tab = await resolveTab(args);
+    assertScriptable(tab);
+    const out = await runInPage(tab.id, "getText", { maxChars: clampNum(args.maxChars, 1000, 300000, 30000) });
+    return text(out);
+  },
+
+  async browser_find(args) {
+    const tab = await resolveTab(args);
+    assertScriptable(tab);
+    const { matches, total } = await runInPage(tab.id, "find", { query: args.query, limit: clampNum(args.limit, 1, 100, 20) });
+    if (!matches.length) return text(`Nothing on the page matches "${args.query}".`);
+    return text(`${total} match${total === 1 ? "" : "es"} for "${args.query}"${total > matches.length ? ` (showing ${matches.length})` : ""}:\n${matches.join("\n")}`);
+  },
+
+  async browser_click(args) {
+    const tab = await resolveTab(args);
+    assertScriptable(tab);
+    setWorkingTab(tab.id);
+    let point, label;
+    if (args.ref || args.selector) {
+      const t = await targetOf(tab.id, args, "click");
+      if (t.disabled) throw new ToolError(`${t.label} is disabled.`);
+      point = { x: t.x, y: t.y }; label = t.label;
+    } else if (Number.isFinite(args.x) && Number.isFinite(args.y)) {
+      point = { x: Math.round(args.x), y: Math.round(args.y) }; label = `(${point.x}, ${point.y})`;
+    } else throw new ToolError("Pass a ref, a selector, or x and y.");
+
+    await showCursor(tab.id, point, `${args.button === "right" ? "Right-clicking" : args.doubleClick ? "Double-clicking" : "Clicking"} ${label}`);
+    if (await useCdp(tab.id)) {
+      await cursorClick(tab.id, point);
+      await cdp.click(tab.id, point.x, point.y, { button: args.button ?? "left", clickCount: args.doubleClick ? 2 : 1, modifiers: cdp.modifierMask(args.modifiers) });
+    } else {
+      await cursorClick(tab.id, point);
+      const r = await runInPage(tab.id, "domClick", { ref: args.ref, selector: args.selector, x: point.x, y: point.y, doubleClick: args.doubleClick });
+      if (!r?.ok) throw new ToolError(r?.error ?? "Click failed.");
+    }
+    await cursorDone(tab.id);
+    const after = await afterAction(tab.id, tab.url);
+    return text(`Clicked ${label}.${after ? ` ${after}` : ""}`);
+  },
+
+  async browser_type(args) {
+    const tab = await resolveTab(args);
+    assertScriptable(tab);
+    setWorkingTab(tab.id);
+    if (typeof args.text !== "string") throw new ToolError("Pass the text to type.");
+    const t = await typeInto(tab.id, args, args.text, args.clear !== false);
+    let after = "";
+    if (args.submit) {
+      if (await useCdp(tab.id)) await cdp.pressKey(tab.id, "Enter");
+      else {
+        const r = await runInPage(tab.id, "domSubmit", { ref: t.ref });
+        if (!r?.ok) throw new ToolError(`Typed into ${t.label}, but could not submit: ${r?.error ?? "unknown error"}`);
+      }
+      after = await afterAction(tab.id, tab.url);
+    }
+    await cursorDone(tab.id);
+    const v = await runInPage(tab.id, "readValue", { ref: t.ref }).catch(() => null);
+    const shown = v?.ok ? ` Field now contains: "${v.value}".` : "";
+    return text(`Typed into ${t.label}.${shown}${args.submit ? " Pressed Enter." : ""}${after ? ` ${after}` : ""}`);
+  },
+
+  async browser_fill_form(args) {
+    const tab = await resolveTab(args);
+    assertScriptable(tab);
+    setWorkingTab(tab.id);
+    const fields = Array.isArray(args.fields) ? args.fields : [];
+    if (!fields.length) throw new ToolError("Pass fields: [{ ref or selector, value }].");
+    const results = [];
+    for (const f of fields) {
+      const id = f.ref ?? f.selector;
+      try {
+        const kind = await runInPage(tab.id, "fieldKind", { ref: f.ref, selector: f.selector });
+        if (kind?.error) throw new ToolError(kind.error);
+        if (kind.kind === "select") {
+          const values = Array.isArray(f.value) ? f.value.map(String) : [String(f.value)];
+          const r = await runInPage(tab.id, "selectOption", { ref: f.ref, selector: f.selector, values });
+          if (!r?.ok) throw new ToolError(r?.error);
+          results.push(`ok  ${id}: selected ${r.selected.join(", ")}`);
+        } else if (kind.kind === "check") {
+          const want = f.value === true || f.value === "true" || f.value === "on" || f.value === 1;
+          const r = await runInPage(tab.id, "setChecked", { ref: f.ref, selector: f.selector, checked: want });
+          if (!r?.ok) throw new ToolError(r?.error);
+          if (r.needsClick) await tools.browser_click({ ref: f.ref, selector: f.selector, tabId: tab.id });
+          results.push(`ok  ${id}: ${want ? "checked" : "unchecked"}`);
+        } else {
+          await typeInto(tab.id, f, String(f.value ?? ""), true);
+          results.push(`ok  ${id}: typed`);
+        }
+      } catch (err) {
+        results.push(`ERR ${id}: ${err.message}`);
+      }
+    }
+    await cursorDone(tab.id);
+    const failed = results.filter((r) => r.startsWith("ERR")).length;
+    const out = `${fields.length - failed} of ${fields.length} fields filled.\n${results.join("\n")}`;
+    return failed ? fail(out) : text(out);
+  },
+
+  async browser_select_option(args) {
+    const tab = await resolveTab(args);
+    assertScriptable(tab);
+    const t = await targetOf(tab.id, args, "select");
+    await showCursor(tab.id, t, `Choosing ${(args.values ?? []).join(", ")}`);
+    const r = await runInPage(tab.id, "selectOption", { ref: args.ref, selector: args.selector, values: args.values ?? [] });
+    await cursorDone(tab.id);
+    if (!r?.ok) throw new ToolError(r?.error ?? "Could not select.");
+    return text(`Selected ${r.selected.join(", ")} in ${t.label}.`);
+  },
+
+  async browser_press_key(args) {
+    const tab = await resolveTab(args);
+    assertScriptable(tab);
+    if (!args.key) throw new ToolError("Pass a key, e.g. Enter or Control+A.");
+    if (!(await useCdp(tab.id))) throw new ToolError("Key presses need chrome.debugger, which is blocked in this browser.");
+    await runInPage(tab.id, "overlay.activity", `Pressing ${args.key}`).catch(() => {});
+    await cdp.pressKey(tab.id, args.key);
+    const after = await afterAction(tab.id, tab.url);
+    return text(`Pressed ${args.key}.${after ? ` ${after}` : ""}`);
+  },
+
+  async browser_hover(args) {
+    const tab = await resolveTab(args);
+    assertScriptable(tab);
+    let point, label;
+    if (args.ref || args.selector) { const t = await targetOf(tab.id, args, "hover"); point = t; label = t.label; }
+    else if (Number.isFinite(args.x) && Number.isFinite(args.y)) { point = { x: args.x, y: args.y }; label = `(${args.x}, ${args.y})`; }
+    else throw new ToolError("Pass a ref, a selector, or x and y.");
+    await showCursor(tab.id, point, `Hovering ${label}`);
+    if (!(await useCdp(tab.id))) throw new ToolError("Hover needs chrome.debugger, which is blocked in this browser.");
+    await cdp.mouseMove(tab.id, point.x, point.y);
+    await sleep(300);
+    await cursorDone(tab.id);
+    return text(`Hovering over ${label}. Take a snapshot to see what appeared.`);
+  },
+
+  async browser_drag(args) {
+    const tab = await resolveTab(args);
+    assertScriptable(tab);
+    const from = await targetOf(tab.id, { ref: args.fromRef, selector: args.fromSelector }, "drag");
+    const to = await runInPage(tab.id, "target", { ref: args.toRef, selector: args.toSelector, scroll: false });
+    if (!to?.ok) throw new ToolError(to?.error ?? "Drop target not found.");
+    if (!(await useCdp(tab.id))) throw new ToolError("Drag needs chrome.debugger, which is blocked in this browser.");
+    await showCursor(tab.id, from, `Dragging ${from.label}`);
+    await cursorClick(tab.id, from);
+    const moving = cdp.drag(tab.id, from, to);
+    await showCursor(tab.id, to, `Dropping on ${to.label}`);
+    await moving;
+    await cursorDone(tab.id);
+    return text(`Dragged ${from.label} onto ${to.label}.`);
+  },
+
+  async browser_scroll(args) {
+    const tab = await resolveTab(args);
+    assertScriptable(tab);
+    if (args.ref || args.selector) {
+      const t = await runInPage(tab.id, "target", { ref: args.ref, selector: args.selector });
+      if (!t?.ok) throw new ToolError(t?.error);
+      return text(`Scrolled ${t.label} into view.`);
+    }
+    const info = await runInPage(tab.id, "pageInfo");
+    const dir = args.direction ?? "down";
+    const amount = clampNum(args.amount, 1, 100000, Math.round(info.viewport.height * 0.8));
+    const dx = dir === "left" ? -amount : dir === "right" ? amount : 0;
+    const dy = dir === "up" ? -amount : dir === "down" ? amount : 0;
+    const cx = Math.round(info.viewport.width / 2), cy = Math.round(info.viewport.height / 2);
+    let after;
+    if (await useCdp(tab.id)) {
+      await cdp.wheel(tab.id, cx, cy, dx, dy);
+      await sleep(300);
+      after = await runInPage(tab.id, "pageInfo");
+      if (after.scroll.y === info.scroll.y && after.scroll.x === info.scroll.x) after = await runInPage(tab.id, "domScroll", { dx, dy });
+    } else {
+      after = await runInPage(tab.id, "domScroll", { dx, dy });
+    }
+    await runInPage(tab.id, "overlay.activity", "Scrolling").catch(() => {});
+    const max = Math.max(0, after.scroll.height - after.viewport.height);
+    return text(`Scrolled ${dir}. Now at ${after.scroll.y}px of ${max}px${after.scroll.y >= max - 2 ? " (bottom of page)" : after.scroll.y <= 0 ? " (top of page)" : ""}.`);
+  },
+
+  async browser_screenshot(args) {
+    const tab = await resolveTab(args);
+    let data, mime = "image/jpeg", note = "";
+    const scriptable = !RESTRICTED.test(tab.url || "") && !STORE.test(tab.url || "");
+    if (scriptable) await runInPage(tab.id, "overlay.setVisible", false, { timeoutMs: 2000 }).catch(() => {});
+    try {
+      if (args.ref || args.selector) {
+        const t = await runInPage(tab.id, "target", { ref: args.ref, selector: args.selector });
+        if (!t?.ok) throw new ToolError(t?.error);
+        const info = await runInPage(tab.id, "pageInfo");
+        if (!(await useCdp(tab.id))) throw new ToolError("Element screenshots need chrome.debugger, which is blocked in this browser.");
+        data = await cdp.screenshot(tab.id, { clip: { x: t.rect.x + info.scroll.x, y: t.rect.y + info.scroll.y, width: t.rect.width, height: t.rect.height } });
+        note = `Screenshot of ${t.label}.`;
+      } else if (args.fullPage) {
+        if (!(await useCdp(tab.id))) throw new ToolError("Full-page screenshots need chrome.debugger, which is blocked in this browser.");
+        data = await cdp.screenshot(tab.id, { fullPage: true });
+        note = "Full-page screenshot.";
+      } else if (tab.active) {
+        const url = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 80 });
+        data = url.split(",")[1];
+        note = "Screenshot of the visible part of the page.";
+      } else if (await useCdp(tab.id)) {
+        data = await cdp.screenshot(tab.id);
+        note = "Screenshot of the visible part of the page (tab is in the background).";
+      } else throw new ToolError("The tab is in the background and chrome.debugger is blocked; select the tab first.");
+    } finally {
+      if (scriptable) runInPage(tab.id, "overlay.setVisible", true, { timeoutMs: 2000 }).catch(() => {});
+    }
+    return { content: [{ type: "image", data, mimeType: mime }, { type: "text", text: `${note} ${tab.title} ${tab.url}` }] };
+  },
+
+  async browser_wait_for(args) {
+    const tab = await resolveTab(args);
+    if (Number.isFinite(args.timeMs) && !args.text && !args.textGone && !args.selector) {
+      await sleep(Math.min(args.timeMs, 30000));
+      return text(`Waited ${Math.min(args.timeMs, 30000)}ms.`);
+    }
+    assertScriptable(tab);
+    const timeoutMs = clampNum(args.timeoutMs, 100, 40000, 10000);
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      try {
+        await waitForLoad(tab.id, deadline - Date.now());
+        const r = await runInPage(tab.id, "waitFor", { text: args.text, textGone: args.textGone, selector: args.selector, timeoutMs: Math.max(100, deadline - Date.now()) }, { timeoutMs: timeoutMs + 2000 });
+        if (r?.ok) return text(`Condition met after ${timeoutMs - (deadline - Date.now())}ms.`);
+        break;
+      } catch (err) {
+        if (!/navigated/.test(err.message)) throw err;
+        await sleep(300);
+      }
+    }
+    throw new ToolError(`Timed out after ${timeoutMs}ms waiting for ${[args.text && `text "${args.text}"`, args.textGone && `"${args.textGone}" to disappear`, args.selector && `selector ${args.selector}`].filter(Boolean).join(" and ")}.`);
+  },
+
+  async browser_evaluate(args, settings) {
+    if (!settings.allowScripts) throw new ToolError("The user turned off script access in Periscope settings.");
+    const tab = await resolveTab(args);
+    assertScriptable(tab);
+    if (!(await useCdp(tab.id))) throw new ToolError("browser_evaluate needs chrome.debugger, which is blocked in this browser.");
+    const res = await cdp.send(tab.id, "Runtime.evaluate", { expression: String(args.expression), awaitPromise: true, returnByValue: true, userGesture: true, timeout: 30000 });
+    if (res.exceptionDetails) {
+      const d = res.exceptionDetails;
+      throw new ToolError(`Script error: ${d.exception?.description ?? d.text}`);
+    }
+    const v = res.result;
+    let out = v.type === "undefined" ? "undefined" : v.value !== undefined ? JSON.stringify(v.value, null, 2) : (v.description ?? v.type);
+    out = Sec.scrubAndTruncate(String(out), 20000);
+    return text(out);
+  },
+
+  async browser_console(args) {
+    const tab = await resolveTab(args);
+    const level = args.level ?? "all";
+    let list = capture.getConsole(tab.id);
+    if (level !== "all") list = list.filter((e) => e.level === level || (level === "warn" && e.level === "warning"));
+    if (args.search) { const s = args.search.toLowerCase(); list = list.filter((e) => e.text.toLowerCase().includes(s)); }
+    const limit = clampNum(args.limit, 1, 500, 100);
+    const shown = list.slice(-limit);
+    if (args.clear) capture.clearConsole(tab.id);
+    if (!shown.length) return text(`No ${level === "all" ? "" : `${level} `}console messages recorded for this tab${args.search ? ` matching "${args.search}"` : ""}.`);
+    const lines = shown.map((e) => `[${new Date(e.ts).toISOString().slice(11, 23)}] ${e.level}: ${Sec.redactString(e.text)}${e.count > 1 ? ` (x${e.count})` : ""}`);
+    return text(`${list.length} message${list.length === 1 ? "" : "s"}${list.length > shown.length ? `, showing last ${shown.length}` : ""}:\n${lines.join("\n")}`);
+  },
+
+  async browser_network(args) {
+    const tab = await resolveTab(args);
+    let list = capture.getNetwork(tab.id);
+    if (args.filter) { const f = args.filter.toLowerCase(); list = list.filter((e) => e.url.toLowerCase().includes(f)); }
+    if (args.type) list = list.filter((e) => e.type === args.type || (args.type === "fetch" && e.type === "xmlhttprequest") || (args.type === "xhr" && e.type === "xmlhttprequest"));
+    if (args.status) {
+      const s = String(args.status);
+      list = s === "failed" ? list.filter((e) => e.error || (e.status ?? 0) >= 400) : list.filter((e) => String(e.status ?? "").startsWith(s));
+    }
+    const limit = clampNum(args.limit, 1, 400, 100);
+    const shown = list.slice(-limit);
+    if (args.clear) capture.clearNetwork(tab.id);
+    if (!shown.length) return text("No matching requests recorded for this tab.");
+    const lines = shown.map((e) => {
+      const status = e.error ? `FAILED ${e.error}` : e.status ?? "pending";
+      return `- [${e.id}] ${status} ${e.method} ${redactUrl(e.url)} (${e.type}${e.duration != null ? `, ${e.duration}ms` : ""}${e.fromCache ? ", cache" : ""})`;
+    });
+    return text(`${list.length} request${list.length === 1 ? "" : "s"}${list.length > shown.length ? `, showing last ${shown.length}` : ""}. Pass an id to browser_network_request for headers and body.\n${lines.join("\n")}`);
+  },
+
+  async browser_network_request(args) {
+    const tab = await resolveTab(args);
+    const e = capture.getNetwork(tab.id).find((x) => x.id === String(args.requestId));
+    if (!e) throw new ToolError(`No request ${args.requestId} in this tab's log. Call browser_network first.`);
+    const safe = Sec.redactNetworkEntry(e);
+    const out = [
+      `${e.method} ${redactUrl(e.url)}`,
+      `Status: ${e.error ? `failed (${e.error})` : `${e.status ?? "pending"} ${e.statusText ?? ""}`}`,
+      `Type: ${e.type}${e.mimeType ? `, ${e.mimeType}` : ""}${e.duration != null ? `, ${e.duration}ms` : ""}${e.ip ? `, ${e.ip}` : ""}`,
+      "",
+      "Request headers:", fmtHeaders(safe.requestHeaders),
+      "",
+      "Response headers:", fmtHeaders(safe.responseHeaders),
+    ];
+    if (safe.requestBody) out.push("", "Request body:", Sec.scrubAndTruncate(safe.requestBody, 8000));
+    const maxBody = clampNum(args.maxBodyChars, 100, 200000, 20000);
+    const match = cdp.isAttached(tab.id) ? cdp.cdpRequestFor(tab.id, e.url, e.method, e.ts) : null;
+    if (match) {
+      try {
+        const body = await cdp.send(tab.id, "Network.getResponseBody", { requestId: match.requestId });
+        const raw = body.base64Encoded ? (/json|text|xml|javascript|html/.test(e.mimeType ?? "") ? atob(body.body) : "(binary body)") : body.body;
+        out.push("", "Response body:", Sec.scrubAndTruncate(raw, maxBody));
+      } catch { out.push("", "Response body: not available (Chrome already discarded it)."); }
+    } else {
+      out.push("", "Response body: not captured. Bodies are kept for requests made after Periscope started controlling this tab (any click, type or navigate through Periscope turns this on). Reload or repeat the action, then ask again.");
+    }
+    return text(out.join("\n"));
+  },
+
+  async browser_resize(args) {
+    const tab = await resolveTab(args);
+    assertScriptable(tab);
+    if (!(await useCdp(tab.id))) throw new ToolError("Viewport emulation needs chrome.debugger, which is blocked in this browser.");
+    const presets = { mobile: [390, 844, true], tablet: [820, 1180, true], desktop: [1440, 900, false] };
+    // Wait until the page has actually re-laid out, so the next tool's
+    // coordinates are computed against the new viewport.
+    const settle = async (want) => {
+      for (let i = 0; i < 20; i++) {
+        const info = await runInPage(tab.id, "pageInfo").catch(() => null);
+        if (info && want(info)) return;
+        await sleep(50);
+      }
+    };
+    if (args.preset === "reset") {
+      await cdp.send(tab.id, "Emulation.clearDeviceMetricsOverride");
+      const real = (await chrome.windows.get(tab.windowId)).width ?? 0;
+      await settle((i) => i.viewport.width > real - 60 || i.viewport.width > 900);
+      return text("Viewport reset to the real window size.");
+    }
+    const [w, h, mobile] = presets[args.preset] ?? [args.width, args.height, false];
+    if (!w || !h) throw new ToolError("Pass a preset (mobile, tablet, desktop, reset) or width and height.");
+    await cdp.send(tab.id, "Emulation.setDeviceMetricsOverride", { width: Math.round(w), height: Math.round(h), deviceScaleFactor: 0, mobile });
+    await settle((i) => Math.abs(i.viewport.height - h) < 2 || Math.abs(i.viewport.width - w) < 2);
+    return text(`Viewport is now ${w}x${h}${mobile ? " (mobile)" : ""}. Use preset "reset" when done.`);
+  },
+
+  async browser_handle_dialog(args) {
+    const tab = await resolveTab(args);
+    if (!(await useCdp(tab.id))) throw new ToolError("Handling dialogs needs chrome.debugger, which is blocked in this browser.");
+    const d = cdp.pendingDialog(tab.id);
+    try {
+      await cdp.send(tab.id, "Page.handleJavaScriptDialog", { accept: args.accept !== false, promptText: args.promptText });
+    } catch (err) {
+      throw new ToolError(`No dialog is open (${err.message}).`);
+    }
+    cdp.clearDialog(tab.id);
+    return text(`${args.accept !== false ? "Accepted" : "Dismissed"} the ${d?.type ?? "dialog"}${d?.message ? ` "${d.message}"` : ""}.`);
+  },
+
+  async browser_audit(args) {
+    const tab = await resolveTab(args);
+    assertScriptable(tab);
+    const r = await runInPage(tab.id, "audit", { limit: clampNum(args.limit, 5, 200, 60) });
+    const errors = capture.getConsole(tab.id).filter((e) => e.level === "error");
+    const failed = capture.getNetwork(tab.id).filter((e) => e.error || (e.status ?? 0) >= 400);
+    const lines = [`Audit of "${r.title}" ${r.url} at ${r.viewport}`, ""];
+    lines.push(r.findings.length ? `Page issues (${r.findings.length}):` : "Page issues: none found.");
+    for (const f of r.findings) lines.push(`- ${f.kind}: ${f.element} ${f.detail}${f.at ? ` at ${f.at}` : ""}`.replace(/ {2,}/g, " "));
+    lines.push("", errors.length ? `Console errors (${errors.length}, latest 10):` : "Console errors: none.");
+    for (const e of errors.slice(-10)) lines.push(`- ${Sec.redactString(e.text).split("\n")[0].slice(0, 300)}${e.count > 1 ? ` (x${e.count})` : ""}`);
+    lines.push("", failed.length ? `Failed requests (${failed.length}, latest 10):` : "Failed requests: none.");
+    for (const e of failed.slice(-10)) lines.push(`- [${e.id}] ${e.error ?? e.status} ${e.method} ${redactUrl(e.url)}`);
+    return text(lines.join("\n"));
+  },
+
+  async browser_highlight(args) {
+    const tab = await resolveTab(args);
+    assertScriptable(tab);
+    const t = await runInPage(tab.id, "target", { ref: args.ref, selector: args.selector });
+    if (!t?.ok) throw new ToolError(t?.error);
+    await runInPage(tab.id, "overlay.highlight", { rect: t.rect, text: args.label ?? t.label, durationMs: clampNum(args.durationMs, 500, 30000, 4000) });
+    return text(`Pointed at ${t.label}.`);
+  },
+
+  async browser_handoff(args) {
+    const tab = await resolveTab(args);
+    assertScriptable(tab);
+    await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+    await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+    const timeoutMs = clampNum(args.timeoutMs, 5000, 600000, 300000);
+    const deadline = Date.now() + timeoutMs;
+    notifyActivity({ kind: "handoff", message: args.message, tabId: tab.id });
+    // The user may navigate (e.g. a login redirect); put the card back each time.
+    while (Date.now() < deadline) {
+      try {
+        await waitForLoad(tab.id, deadline - Date.now());
+        const r = await runInPage(tab.id, "overlay.handoff", { message: args.message, timeoutMs: deadline - Date.now(), who: (await getBrand()).assistant }, { timeoutMs: deadline - Date.now() + 2000 });
+        if (r?.ok) return text(`The user clicked Continue.${r.note ? ` Their note: "${r.note}"` : ""}`);
+        if (r?.reason === "cancelled") throw new ToolError(`The user cancelled.${r.note ? ` Their note: "${r.note}"` : ""}`);
+        break;
+      } catch (err) {
+        if (err instanceof ToolError && !/navigated|did not respond/.test(err.message)) throw err;
+        await sleep(500);
+      }
+    }
+    throw new ToolError("The user did not respond in time.");
+  },
+};
+
+// ── Shared helpers ───────────────────────────────────────────────────────────
+
+async function typeInto(tabId, args, value, clear) {
+  const t = await runInPage(tabId, "prepareType", { ref: args.ref, selector: args.selector, clear });
+  if (!t?.ok) throw new ToolError(t?.error ?? "Could not find the field.");
+  if (t.coveredBy) throw new ToolError(`${t.label} is covered by ${t.coveredBy}. Close it first.`);
+  if (!t.editable && !["INPUT", "TEXTAREA"].includes(t.tag)) {
+    // Not obviously editable: click it so custom widgets can take focus.
+    await tools.browser_click({ ref: t.ref, tabId });
+  }
+  const preview = value.length > 28 ? `${value.slice(0, 28)}…` : value;
+  await showCursor(tabId, t, `Typing "${t.type === "password" ? "••••" : preview}"`, true);
+  if (await useCdp(tabId)) {
+    if (clear && value === "") await cdp.pressKey(tabId, "Delete");
+    else await cdp.insertText(tabId, value);
+  } else {
+    const r = await runInPage(tabId, "domType", { ref: t.ref, text: value, clear });
+    if (!r?.ok) throw new ToolError(r?.error ?? "Typing failed.");
+  }
+  return t;
+}
+
+function normalizeUrl(u) {
+  const s = u.trim();
+  if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return s;
+  if (/^localhost(:\d+)?(\/|$)/i.test(s) || /^\d+\.\d+\.\d+\.\d+/.test(s)) return `http://${s}`;
+  return `https://${s}`;
+}
+
+function clampNum(v, min, max, dflt) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return dflt;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+function redactUrl(url) {
+  return Sec.redactString(url).replace(/([?&](?:token|access_token|id_token|code|key|api_key|apikey|sig|signature|password|secret)=)[^&#]+/gi, "$1[REDACTED]");
+}
+
+function fmtHeaders(h) {
+  const entries = Object.entries(h ?? {});
+  return entries.length ? entries.map(([k, v]) => `  ${k}: ${v}`).join("\n") : "  (none captured)";
+}
+
+function summarizeArgs(args) {
+  const a = { ...args };
+  if (typeof a.text === "string" && a.text.length > 40) a.text = `${a.text.slice(0, 40)}…`;
+  if (typeof a.expression === "string" && a.expression.length > 60) a.expression = `${a.expression.slice(0, 60)}…`;
+  if (Array.isArray(a.fields)) a.fields = `${a.fields.length} fields`;
+  return JSON.stringify(a);
+}
+
+// ── Entry point ──────────────────────────────────────────────────────────────
+
+export const TOOL_NAMES = Object.keys(tools);
+
+/**
+ * Run a tool. source is "ide" for MCP calls and "panel" for the side panel agent.
+ */
+export async function callTool(name, args = {}, source = "ide") {
+  const fn = tools[name];
+  const started = Date.now();
+  const entry = { id: `${started}-${Math.random().toString(36).slice(2, 7)}`, name, args: summarizeArgs(args ?? {}), source, ts: started, ok: null, ms: null, summary: "" };
+  activity.push(entry);
+  if (activity.length > 200) activity.shift();
+  notifyActivity({ kind: "start", entry });
+
+  let result;
+  try {
+    if (!fn) throw new ToolError(`Unknown tool ${name}.`);
+    const settings = await checkAccess(name, args ?? {}, source);
+    if (name !== "browser_status" && name !== "browser_tabs") {
+      const tab = await resolveTab(args ?? {}).catch(() => null);
+      if (tab) await checkSite(tab, settings);
+    }
+    result = await fn(args ?? {}, settings ?? (await getSettings()));
+  } catch (err) {
+    result = fail(err instanceof ToolError ? err.message : `Periscope error in ${name}: ${err.message}`);
+  }
+  entry.ok = !result.isError;
+  entry.ms = Date.now() - started;
+  entry.summary = (result.content.find((c) => c.type === "text")?.text ?? "").split("\n")[0].slice(0, 160);
+  notifyActivity({ kind: "end", entry });
+  return result;
+}

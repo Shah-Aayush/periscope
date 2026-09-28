@@ -1,0 +1,158 @@
+/**
+ * panel/agent.js: the side panel's "Act" mode.
+ *
+ * A simple observe -> decide -> act loop on top of the same tools MCP clients
+ * use. Each step the model sees the task, what it has done so far and a fresh
+ * page outline with element refs, and answers with one JSON action.
+ */
+
+const ACTING = new Set([
+  "browser_click", "browser_type", "browser_fill_form", "browser_select_option", "browser_press_key",
+  "browser_drag", "browser_navigate", "browser_handle_dialog", "browser_tabs",
+]);
+
+const ALLOWED = new Set([
+  ...ACTING, "browser_hover", "browser_scroll", "browser_wait_for", "browser_find", "browser_get_text",
+  "browser_handoff", "browser_console", "browser_network", "browser_snapshot",
+]);
+
+const SYSTEM = `You are an AI agent operating the user's real Chrome tab through tools.
+Each turn you get the TASK, what you already did, and the current PAGE OUTLINE.
+Reply with exactly ONE JSON object and nothing else:
+  {"thought": "<one short sentence>", "tool": "<tool>", "args": { ... }}
+or, when the task is complete and you have checked the result:
+  {"thought": "...", "done": "<short summary for the user, Markdown allowed>"}
+or, when only the user can answer something:
+  {"thought": "...", "ask": "<question for the user>"}
+
+Tools (use refs like "e12" from the latest PAGE OUTLINE):
+- browser_click {"ref"}                       click a button, link, checkbox, tab...
+- browser_type {"ref","text","submit"?}        replace the text in a field; submit=true presses Enter
+- browser_fill_form {"fields":[{"ref","value"}]}  several fields at once; value true/false for checkboxes
+- browser_select_option {"ref","values":[...]} pick from a <select>
+- browser_press_key {"key"}                    e.g. "Enter", "Escape", "Tab", "Control+A"
+- browser_hover {"ref"}                        open hover menus
+- browser_scroll {"direction":"down"} or {"ref"}  reveal more of the page
+- browser_navigate {"url"}                     go to a URL, or "back"
+- browser_wait_for {"text"} or {"timeMs"}      wait for something to appear
+- browser_find {"query"}                       search the page for text when the outline is truncated
+- browser_get_text {}                          read the full page text
+- browser_tabs {"action":"new","url"}          open a new tab
+- browser_handle_dialog {"accept":true}        answer an alert/confirm dialog
+- browser_handoff {"message"}                  ask the user to do something themselves and wait
+- browser_console {"level":"error"} / browser_network {"status":"failed"}  debugging info
+
+Rules:
+- One action per reply. You will get a fresh outline after it.
+- Only use refs that appear in the latest outline. If what you need is not there, scroll or use browser_find.
+- Never type passwords, card numbers or one-time codes, and never solve CAPTCHAs: use browser_handoff.
+- Before anything irreversible that the task did not clearly ask for (delete, pay, send, publish), use "ask".
+- If an action failed, read the error and change approach instead of repeating it.
+- Check the page actually shows the result before replying "done".`;
+
+function extractJson(text) {
+  const s = String(text ?? "");
+  for (let start = s.indexOf("{"); start !== -1; start = s.indexOf("{", start + 1)) {
+    let depth = 0, inStr = false, esc = false;
+    for (let i = start; i < s.length; i++) {
+      const ch = s[i];
+      if (inStr) { if (esc) esc = false; else if (ch === "\\") esc = true; else if (ch === '"') inStr = false; continue; }
+      if (ch === '"') inStr = true;
+      else if (ch === "{") depth++;
+      else if (ch === "}" && --depth === 0) {
+        try {
+          const obj = JSON.parse(s.slice(start, i + 1));
+          if (obj && (obj.tool || obj.done || obj.ask)) return obj;
+        } catch {}
+        break;
+      }
+    }
+  }
+  return null;
+}
+
+const textOf = (r) => (r?.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
+
+/**
+ * @param {object} o
+ * @param {string} o.task
+ * @param {(name:string,args:object)=>Promise<object>} o.callTool
+ * @param {(prompt:string, signal:AbortSignal)=>Promise<string>} o.askChat
+ * @param {(evt:object)=>void} o.onEvent      progress for the UI
+ * @param {(step:object)=>Promise<boolean>} o.confirm  asked before acting tools when confirmation is on
+ * @param {boolean} o.confirmActions
+ * @param {AbortSignal} o.signal
+ */
+export async function runAgent({ task, callTool, askChat, onEvent, confirm, confirmActions, signal, maxSteps = 30 }) {
+  const history = [];
+  let lastResult = "";
+  let repeats = 0;
+  let lastKey = "";
+
+  for (let step = 1; step <= maxSteps; step++) {
+    if (signal.aborted) return { stopped: true };
+
+    onEvent({ kind: "observe", step });
+    const snap = await callTool("browser_snapshot", { filter: "interactive", maxChars: 12000 });
+    const outline = snap.isError ? `(could not read the page: ${textOf(snap)})` : textOf(snap);
+
+    const prompt = [
+      SYSTEM,
+      "",
+      `TASK: ${task}`,
+      `STEP: ${step} of ${maxSteps}`,
+      history.length ? `DONE SO FAR:\n${history.slice(-12).map((h, i) => `${history.length - Math.min(12, history.length) + i + 1}. ${h}`).join("\n")}` : "DONE SO FAR: nothing yet",
+      lastResult ? `LAST RESULT: ${lastResult}` : "",
+      repeats >= 2 ? "WARNING: you repeated the same action several times without progress. Try something different." : "",
+      "",
+      `PAGE OUTLINE:\n${outline}`,
+      "",
+      "Your JSON:",
+    ].filter((l) => l !== "").join("\n");
+
+    onEvent({ kind: "thinking", step });
+    let raw;
+    try { raw = await askChat(prompt, signal); }
+    catch (err) { if (signal.aborted) return { stopped: true }; return { error: err.message }; }
+    if (signal.aborted) return { stopped: true };
+
+    let action = extractJson(raw);
+    if (!action) {
+      raw = await askChat(`${prompt}\n\nYour previous reply was not valid JSON. Reply with ONLY the JSON object.`, signal).catch(() => "");
+      action = extractJson(raw);
+      if (!action) return { error: `The model did not return a valid action. Reply started with: ${String(raw).slice(0, 200)}` };
+    }
+
+    if (action.done) { onEvent({ kind: "done", step, thought: action.thought, summary: action.done }); return { done: action.done }; }
+    if (action.ask) { onEvent({ kind: "ask", step, thought: action.thought, question: action.ask }); return { ask: action.ask }; }
+
+    const tool = String(action.tool);
+    const args = action.args && typeof action.args === "object" ? action.args : {};
+    if (!ALLOWED.has(tool)) {
+      lastResult = `ERROR: ${tool} is not an available tool.`;
+      history.push(`${tool} -> not available`);
+      continue;
+    }
+
+    const key = `${tool}:${JSON.stringify(args)}`;
+    repeats = key === lastKey ? repeats + 1 : 0;
+    lastKey = key;
+
+    const stepInfo = { kind: "act", step, tool, args, thought: action.thought };
+    if (confirmActions && ACTING.has(tool)) {
+      onEvent({ ...stepInfo, kind: "confirm" });
+      const ok = await confirm(stepInfo);
+      if (!ok) { onEvent({ kind: "stopped", step, reason: "You declined the action." }); return { stopped: true }; }
+    }
+
+    onEvent(stepInfo);
+    const result = await callTool(tool, args);
+    const rtext = textOf(result).slice(0, 1200);
+    onEvent({ kind: "result", step, tool, ok: !result.isError, text: rtext });
+    lastResult = `${result.isError ? "ERROR: " : ""}${rtext}`;
+    history.push(`${tool} ${JSON.stringify(args).slice(0, 160)} -> ${result.isError ? "FAILED: " : ""}${rtext.split("\n")[0].slice(0, 160)}`);
+  }
+  return { error: `Stopped after ${maxSteps} steps without finishing.` };
+}
+
+export { ACTING };

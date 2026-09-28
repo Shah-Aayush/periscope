@@ -1,0 +1,802 @@
+/**
+ * panel/app.js: Periscope side panel.
+ *
+ * Talks to the service worker over one long-lived port ("periscope-panel"):
+ * chat goes to the configured chat CLI through the native host, browser actions
+ * go through the same tools MCP clients use, and console/network/activity
+ * stream in live. Display names come from brand.json.
+ */
+
+import { icon } from "./icons.js";
+import { renderMarkdown, escapeHtml as esc } from "./markdown.js";
+import { runAgent } from "./agent.js";
+
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
+
+// ── State ────────────────────────────────────────────────────────────────────
+
+const state = {
+  port: null,
+  native: { connected: false },
+  chat: { checked: false, ok: false, version: null, error: null },
+  settings: {},
+  // Display names, from brand.json and the helper; neutral until loaded.
+  profile: { assistant: "Periscope", tagline: "", agent: "the agent", agentShort: "Agent", chatLabel: "the chat CLI", chatInstall: "" },
+  paused: false,
+  version: "",
+  activity: new Map(), // id -> entry
+  tab: null, // current active tab in this window
+  windowId: null,
+  view: "chat",
+  mode: "ask",
+  messages: [], // { role: "user"|"assistant", text, kind?: "agent", steps? }
+  busy: null, // { abort: AbortController }
+  logs: { tabId: null, console: [], network: [] },
+  consoleFilter: "all",
+  networkFilter: "all",
+};
+
+const pending = new Map(); // rpc id -> { resolve, onChunk, onStatus }
+let rpcSeq = 0;
+
+// ── Port / RPC ───────────────────────────────────────────────────────────────
+
+function connect() {
+  const port = chrome.runtime.connect({ name: "periscope-panel" });
+  state.port = port;
+  port.onMessage.addListener(onMessage);
+  port.onDisconnect.addListener(() => {
+    state.port = null;
+    for (const p of pending.values()) p.reject?.(new Error("Periscope restarted, try again"));
+    pending.clear();
+    setTimeout(connect, 400); // service worker restarted
+  });
+  port.postMessage({ type: "hello" });
+}
+
+function send(msg) {
+  if (!state.port) connect();
+  state.port.postMessage(msg);
+}
+
+function callTool(name, args = {}) {
+  return new Promise((resolve, reject) => {
+    const id = `t${++rpcSeq}`;
+    pending.set(id, { resolve, reject });
+    send({ type: "tool", id, name, args });
+  });
+}
+
+function askChat(prompt, { signal, onChunk, onStatus } = {}) {
+  return new Promise((resolve, reject) => {
+    const id = `c${++rpcSeq}`;
+    let text = "";
+    pending.set(id, {
+      onChunk: (t) => { text += t; onChunk?.(text, t); },
+      onStatus,
+      resolve: () => resolve(text),
+      reject,
+    });
+    signal?.addEventListener("abort", () => {
+      send({ type: "chat_abort", id });
+      pending.delete(id);
+      reject(new DOMException("Stopped", "AbortError"));
+    }, { once: true });
+    send({ type: "chat", id, prompt });
+  });
+}
+
+function onMessage(msg) {
+  switch (msg.type) {
+    case "state":
+      state.native = msg.native;
+      state.settings = msg.settings;
+      state.paused = msg.paused;
+      state.version = msg.version;
+      setProfile(msg.native);
+      state.activity = new Map(msg.activity.map((e) => [e.id, e]));
+      renderStatus(); renderBanners(); renderActivity(); renderSettings();
+      if (!state.chat.checked) send({ type: "check_chat" });
+      consumePendingAsk();
+      return;
+    case "native_state":
+      state.native = msg.state;
+      setProfile(msg.state);
+      if (msg.state.connected && !state.chat.checked) send({ type: "check_chat" });
+      renderStatus(); renderBanners(); renderSettings();
+      return;
+    case "chat_check":
+      state.chat = { checked: true, ok: msg.ok, version: msg.version ?? null, error: msg.error ?? null };
+      renderStatus(); renderBanners(); renderSettings();
+      return;
+    case "settings":
+      state.settings = msg.settings; renderSettings(); return;
+    case "paused":
+      state.paused = msg.paused; renderStatus(); renderBanners(); renderActivity(); return;
+    case "activity":
+      onActivity(msg.evt); return;
+    case "console_entry":
+      if (msg.tabId === state.logs.tabId) { pushLog("console", msg.entry); }
+      return;
+    case "network_entry":
+      if (msg.tabId === state.logs.tabId) { pushLog("network", msg.entry); }
+      return;
+    case "navigation":
+    case "tab_updated":
+      if (msg.tabId === state.tab?.id) refreshTab();
+      return;
+    case "active_tab":
+      if (msg.windowId === state.windowId) refreshTab();
+      return;
+    case "pending_ask":
+      consumePendingAsk(); return;
+    case "tool_result": {
+      const p = pending.get(msg.id); pending.delete(msg.id); p?.resolve(msg.result); return;
+    }
+    case "chat_chunk": pending.get(msg.id)?.onChunk?.(msg.text); return;
+    case "chat_status": pending.get(msg.id)?.onStatus?.(msg.text); return;
+    case "chat_done": { const p = pending.get(msg.id); pending.delete(msg.id); p?.resolve(); return; }
+    case "chat_error": { const p = pending.get(msg.id); pending.delete(msg.id); p?.reject(new Error(msg.text)); return; }
+    case "logs":
+      if (msg.tabId === state.logs.tabId) {
+        state.logs.console = msg.console; state.logs.network = msg.network;
+        renderConsole(); renderNetwork(); renderCounts();
+      }
+      return;
+  }
+}
+
+// ── Profile names ────────────────────────────────────────────────────────────
+
+const cap = (t) => String(t).charAt(0).toUpperCase() + String(t).slice(1);
+
+// Names come from brand.json (shipped with the extension); the chat CLI's name
+// comes from the helper, which knows what is installed.
+async function loadBrand() {
+  try {
+    const b = await (await fetch(chrome.runtime.getURL("brand.json"))).json();
+    Object.assign(state.profile, { assistant: b.assistant, tagline: b.tagline ?? "", agent: b.agent, agentShort: b.agentShort ?? b.agent });
+    state.credit = b.credit ?? null;
+  } catch {}
+  applyNames();
+}
+
+function setProfile(native) {
+  const chat = native?.host?.chat;
+  if (chat !== undefined) {
+    state.profile.chatLabel = chat?.label ?? "a chat CLI";
+    state.profile.chatInstall = chat?.install ?? "";
+  }
+  applyNames();
+}
+
+function applyNames() {
+  const P = state.profile;
+  const fill = (t) => t.replace(/\{assistant\}/g, P.assistant).replace(/\{agentCap\}/g, cap(P.agent)).replace(/\{agent\}/g, P.agent).replace(/\{chat\}/g, P.chatLabel);
+  for (const el of $$("[data-t]")) el.textContent = fill(el.dataset.t);
+  for (const el of $$("[data-t-title]")) el.title = fill(el.dataset.tTitle);
+  $("#brand-for").textContent = P.tagline;
+  setMode(state.mode);
+  if (!state.messages.length) renderWelcomeIfEmpty();
+}
+
+// ── Icons ────────────────────────────────────────────────────────────────────
+
+function hydrateIcons(root = document) {
+  for (const el of root.querySelectorAll("[data-icon]")) {
+    if (el.dataset.iconDone) continue;
+    el.insertAdjacentHTML("afterbegin", icon(el.dataset.icon, 16));
+    el.dataset.iconDone = "1";
+  }
+}
+
+// ── Current tab ──────────────────────────────────────────────────────────────
+
+async function refreshTab() {
+  const [tab] = await chrome.tabs.query({ active: true, windowId: state.windowId });
+  state.tab = tab ?? null;
+  const title = tab?.title || tab?.url || "No page";
+  $("#context-title").textContent = title;
+  $("#context").title = tab?.url ?? "";
+  const iconEl = $("#context-icon");
+  if (tab?.favIconUrl && /^https?:|^data:/.test(tab.favIconUrl)) iconEl.src = tab.favIconUrl; else iconEl.removeAttribute("src");
+  if (tab && tab.id !== state.logs.tabId) {
+    state.logs = { tabId: tab.id, console: [], network: [] };
+    send({ type: "get_logs", tabId: tab.id });
+  }
+  renderWelcomeIfEmpty();
+}
+
+// ── Status & banners ─────────────────────────────────────────────────────────
+
+function runningActivity() { return [...state.activity.values()].filter((e) => e.ok === null); }
+
+function renderStatus() {
+  const el = $("#status");
+  let s = "busy", t = "Connecting";
+  if (!state.native.connected && state.native.error) { s = "error"; t = "Setup needed"; }
+  else if (state.paused) { s = "warn"; t = "Paused"; }
+  else if (state.native.connected && runningActivity().some((e) => e.source === "ide")) { s = "busy"; t = `${cap(state.profile.agentShort)} working`; }
+  else if (state.busy) { s = "busy"; t = "Working"; }
+  else if (state.native.connected && state.chat.checked && !state.chat.ok) { s = "warn"; t = "Chat unavailable"; }
+  else if (state.native.connected) { s = "ok"; t = "Ready"; }
+  el.dataset.state = s;
+  $("#status-text").textContent = t;
+  el.title = state.native.connected ? `Helper ${state.native.host?.hostVersion ?? ""} connected. Click for details.` : "Click for details";
+}
+
+function notif(kind, title, bodyHtml, actionsHtml = "") {
+  const ic = { error: "error", warning: "warning", info: "info", success: "success" }[kind];
+  return `<div class="notif ${kind}" role="${kind === "error" ? "alert" : "status"}">${icon(ic, 16)}<div class="notif-body"><div class="notif-title">${title}</div>${bodyHtml}${actionsHtml ? `<div class="notif-actions">${actionsHtml}</div>` : ""}</div></div>`;
+}
+
+function renderBanners() {
+  const out = [];
+  if (!state.native.connected && state.native.error) {
+    const notInstalled = /not found|native messaging host/i.test(state.native.error);
+    out.push(notif("error", notInstalled ? "One more step: install the helper" : "Can't reach the Periscope helper",
+      `<p>${notInstalled ? "Periscope needs a small helper on your computer. In a terminal, from the Periscope folder, run:" : esc(state.native.error)}</p>
+       ${notInstalled ? `<div class="cmd"><span>node scripts/setup.mjs</span><button type="button" class="btn-ghost sm" data-copy-text="node scripts/setup.mjs">Copy</button></div>` : ""}`,
+      `<button type="button" class="btn-secondary sm" data-action="reconnect">Reconnect</button>`));
+  } else if (state.native.connected && state.chat.checked && !state.chat.ok) {
+    out.push(notif("warning", `${esc(cap(state.profile.chatLabel))} not found`,
+      `<p>Chat in this panel needs ${esc(state.profile.chatLabel)}. ${state.profile.chatInstall ? esc(state.profile.chatInstall) : "Install a supported chat CLI and run setup again."} Browser control from ${esc(state.profile.agent)} works without it.</p>`,
+      `<button type="button" class="btn-ghost sm" data-action="check-chat">Check again</button>`));
+  }
+  if (state.paused) {
+    out.push(notif("warning", `${esc(state.profile.assistant)} is paused`, "<p>Nothing can click, type or read pages until you resume.</p>",
+      `<button type="button" class="btn-secondary sm" data-action="resume">Resume</button>`));
+  }
+  $("#banners").innerHTML = out.join("");
+}
+
+// ── Tabs ─────────────────────────────────────────────────────────────────────
+
+function showView(view) {
+  state.view = view;
+  for (const t of $$(".tab")) {
+    const on = t.dataset.view === view;
+    t.setAttribute("aria-selected", on); t.tabIndex = on ? 0 : -1;
+  }
+  for (const v of $$(".view")) v.hidden = v.id !== `view-${view}`;
+  if (view === "activity") { seenActivity = state.activity.size; renderCounts(); }
+  if (view === "chat") $("#input").focus();
+}
+
+$(".tabs").addEventListener("click", (e) => { const t = e.target.closest(".tab"); if (t) showView(t.dataset.view); });
+$(".tabs").addEventListener("keydown", (e) => {
+  if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+  const tabs = $$(".tab");
+  const i = tabs.findIndex((t) => t.dataset.view === state.view);
+  const next = tabs[(i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+  showView(next.dataset.view); next.focus();
+});
+
+// ── Chat ─────────────────────────────────────────────────────────────────────
+
+const AVATAR = "icons/mark.svg";
+
+const SUGGESTIONS = [
+  { icon: "document", title: "Summarize this page", sub: "Key points in a few lines", prompt: "Summarize this page in 5 bullet points.", mode: "ask" },
+  { icon: "debug", title: "What's broken here?", sub: "Errors, failed calls, layout bugs", prompt: "Check this page for problems: console errors, failed network requests and visible layout or accessibility issues. Explain each one and how to fix it.", mode: "ask", audit: true },
+  { icon: "edit", title: "Fill this form", sub: "With realistic test data", prompt: "Fill in the form on this page with realistic test data. Do not submit it.", mode: "act" },
+  { icon: "flow", title: "Test the main flow", sub: "Click through and report", prompt: "Try the main user flow on this page like a tester would, then report what worked and what did not.", mode: "act" },
+];
+
+function renderWelcomeIfEmpty() {
+  if (state.messages.length) return;
+  const onPage = state.tab && /^https?:|^file:/.test(state.tab.url ?? "");
+  $("#messages").innerHTML = `<div class="welcome">
+    <div class="welcome-hero"><img src="${AVATAR}" alt=""><div><h1>Hi, I'm ${esc(state.profile.assistant)}.</h1></div></div>
+    <p>${onPage ? "I can read this page, answer questions about it, and do things in it for you." : "Open any web page and I can read it, answer questions, and do things in it for you."}
+    <strong>Ask</strong> to get answers. <strong>Act</strong> to let me click and type, with a visible cursor.</p>
+    <div class="tiles">${SUGGESTIONS.map((s, i) => `<button type="button" class="tile" data-suggest="${i}">${icon(s.icon, 20)}<strong>${s.title}</strong><span>${s.sub}</span><span class="tag ${s.mode === "act" ? "purple" : "blue"}">${s.mode === "act" ? "Act" : "Ask"}</span></button>`).join("")}</div>
+  </div>`;
+}
+
+$("#messages").addEventListener("click", async (e) => {
+  const tile = e.target.closest("[data-suggest]");
+  if (tile) { const s = SUGGESTIONS[+tile.dataset.suggest]; setMode(s.mode); submit(s.prompt, { audit: s.audit }); return; }
+  const copy = e.target.closest("[data-copy]");
+  if (copy) { const code = copy.parentElement.querySelector("code").textContent; await navigator.clipboard.writeText(code); flash(copy, "Copied"); return; }
+  const copyMsg = e.target.closest("[data-copy-msg]");
+  if (copyMsg) { const m = state.messages[+copyMsg.dataset.copyMsg]; await navigator.clipboard.writeText(m?.text ?? ""); flash(copyMsg, "Copied"); return; }
+  const retry = e.target.closest("[data-retry]");
+  if (retry) { const last = [...state.messages].reverse().find((m) => m.role === "user"); if (last) { state.messages.pop(); submit(last.text, { resend: true }); } return; }
+  const confirmBtn = e.target.closest("[data-confirm]");
+  if (confirmBtn) { confirmResolver?.(confirmBtn.dataset.confirm === "yes"); confirmResolver = null; confirmBtn.closest(".confirm").remove(); }
+});
+
+function flash(btn, text) { const old = btn.textContent; btn.textContent = text; setTimeout(() => { btn.textContent = old; }, 1200); }
+
+function setMode(mode) {
+  state.mode = mode;
+  for (const b of $$(".switcher [data-mode]")) b.setAttribute("aria-checked", b.dataset.mode === mode);
+  $("#input").placeholder = mode === "act" ? `Tell ${state.profile.assistant} what to do on this page` : "Ask about this page";
+}
+$$(".switcher [data-mode]").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
+
+function addMessage(m) {
+  if (!state.messages.length) $("#messages").innerHTML = "";
+  state.messages.push(m);
+  const idx = state.messages.length - 1;
+  const el = document.createElement("div");
+  el.className = `msg ${m.role}`;
+  el.dataset.idx = idx;
+  if (m.role === "user") el.textContent = m.text;
+  else el.innerHTML = `<div class="who"><img src="${AVATAR}" alt="">${esc(state.profile.assistant)}</div><div class="body"></div><div class="actions"><button type="button" data-copy-msg="${idx}">${icon("copy", 12)}Copy</button></div>`;
+  $("#messages").appendChild(el);
+  scrollDown();
+  persist();
+  return el;
+}
+
+function scrollDown() { const m = $("#messages"); m.scrollTop = m.scrollHeight; }
+
+function setBusy(controller) {
+  state.busy = controller;
+  $("#send").hidden = !!controller;
+  $("#stop").hidden = !controller;
+  renderStatus();
+}
+
+$("#stop").addEventListener("click", () => state.busy?.abort());
+
+function persist() {
+  const slim = state.messages.slice(-40).map((m) => ({ role: m.role, text: m.text, steps: m.steps }));
+  chrome.storage.session.set({ slChat: slim }).catch(() => {});
+}
+
+async function restore() {
+  const r = await chrome.storage.session.get("slChat").catch(() => ({}));
+  for (const m of r.slChat ?? []) {
+    const el = addMessage({ ...m });
+    if (m.role === "assistant") renderReplyBody(el, m);
+  }
+}
+
+function renderReplyBody(el, m) {
+  const body = el.querySelector(".body");
+  const steps = m.steps?.length ? `<ol class="steps">${m.steps.map(stepHtml).join("")}</ol>` : "";
+  body.innerHTML = steps + renderMarkdown(m.text ?? "");
+}
+
+function stepHtml(s) {
+  return `<li class="step ${s.status}"><div class="step-title">${esc(s.title)}</div>${s.why ? `<div class="step-why">${esc(s.why)}</div>` : ""}${s.result && s.status === "fail" ? `<div class="step-result">${esc(s.result)}</div>` : ""}</li>`;
+}
+
+const input = $("#input");
+input.addEventListener("input", autosize);
+input.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(input.value); }
+});
+$("#send").addEventListener("click", () => submit(input.value));
+function autosize() {
+  input.style.height = "auto";
+  input.style.height = `${Math.min(input.scrollHeight, 180)}px`;
+  input.style.overflowY = input.scrollHeight > 180 ? "auto" : "hidden";
+}
+
+$("#new-chat").addEventListener("click", () => {
+  state.busy?.abort();
+  state.messages = [];
+  persist();
+  $("#messages").innerHTML = "";
+  renderWelcomeIfEmpty();
+  showView("chat");
+});
+
+async function submit(text, opts = {}) {
+  text = String(text ?? "").trim();
+  if (!text || state.busy) return;
+  input.value = ""; autosize();
+  showView("chat");
+  addMessage({ role: "user", text });
+  if (state.mode === "act") return runAct(text);
+  return runAsk(text, opts);
+}
+
+const textOf = (r) => (r?.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
+
+async function pageContext({ audit = false } = {}) {
+  const tabId = state.tab?.id;
+  if (tabId == null) return "No page is open.";
+  const parts = [];
+  const page = await callTool("browser_get_text", { tabId, maxChars: 15000 });
+  parts.push(page.isError ? `PAGE: ${state.tab.title} ${state.tab.url}\n(Could not read the page: ${textOf(page)})` : `PAGE CONTENT (Markdown):\n${textOf(page)}`);
+  if (audit) {
+    const a = await callTool("browser_audit", { tabId });
+    if (!a.isError) parts.push(`PAGE AUDIT (measured in the live page):\n${textOf(a)}`);
+  } else {
+    const errs = state.logs.console.filter((e) => e.level === "error").slice(-8);
+    if (errs.length) parts.push(`CONSOLE ERRORS ON THIS PAGE:\n${errs.map((e) => `- ${e.text.split("\n")[0].slice(0, 300)}`).join("\n")}`);
+    const failed = state.logs.network.filter((e) => e.error || e.status >= 400).slice(-8);
+    if (failed.length) parts.push(`FAILED REQUESTS:\n${failed.map((e) => `- ${e.error ?? e.status} ${e.method} ${e.url.slice(0, 200)}`).join("\n")}`);
+  }
+  return parts.join("\n\n");
+}
+
+function conversationSoFar() {
+  const turns = state.messages.slice(0, -1).slice(-10).filter((m) => m.text);
+  return turns.map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.text.slice(0, 1500)}`).join("\n");
+}
+
+async function runAsk(text, { audit = false, extraContext = "" } = {}) {
+  const controller = new AbortController();
+  setBusy(controller);
+  const m = { role: "assistant", text: "" };
+  const el = addMessage(m);
+  const body = el.querySelector(".body");
+  body.innerHTML = `<span class="thinking"><span class="loader"></span><span>Reading the page</span></span>`;
+  try {
+    const ctx = await pageContext({ audit });
+    if (controller.signal.aborted) throw new DOMException("Stopped", "AbortError");
+    body.querySelector(".thinking span:last-child").textContent = `${state.profile.assistant} is thinking`;
+    const history = conversationSoFar();
+    const prompt = [
+      `You are ${state.profile.assistant === "Periscope" ? "an AI assistant" : state.profile.assistant}, helping the user in the Periscope side panel of their Chrome browser.`,
+      "Answer from the page context below. Be concise and direct, use Markdown, and quote the page when it helps.",
+      "If the answer is not on the page, say so and answer from general knowledge if you can.",
+      `The page is "${state.tab?.title ?? ""}" at ${state.tab?.url ?? ""}.`,
+      "",
+      ctx,
+      extraContext ? `\n${extraContext}` : "",
+      history ? `\nCONVERSATION SO FAR:\n${history}` : "",
+      `\nUser: ${text}`,
+      "Assistant:",
+    ].join("\n");
+    let rendered = 0;
+    await askChat(prompt, {
+      signal: controller.signal,
+      onChunk: (full) => {
+        m.text = full;
+        const now = performance.now();
+        if (now - rendered > 50) { rendered = now; body.innerHTML = renderMarkdown(full); scrollDown(); }
+      },
+      onStatus: (s) => { const t = body.querySelector(".thinking span:last-child"); if (t) t.textContent = s; },
+    });
+    body.innerHTML = renderMarkdown(m.text || "_(no reply)_");
+  } catch (err) {
+    if (err.name === "AbortError") { body.innerHTML = renderMarkdown(`${m.text}\n\n_Stopped._`); }
+    else { el.classList.add("error-msg"); body.innerHTML = `${renderMarkdown(err.message)}<button type="button" class="btn-ghost sm" data-retry>Try again</button>`; m.text = `Error: ${err.message}`; }
+  } finally {
+    setBusy(null);
+    persist();
+    scrollDown();
+  }
+}
+
+let confirmResolver = null;
+
+async function runAct(task) {
+  const controller = new AbortController();
+  setBusy(controller);
+  const m = { role: "assistant", text: "", steps: [] };
+  const el = addMessage(m);
+  const body = el.querySelector(".body");
+  const tabId = state.tab?.id;
+  let agentTab = tabId;
+  const render = (extra = "") => {
+    body.innerHTML = `<ol class="steps">${m.steps.map(stepHtml).join("")}</ol>${extra}${m.text ? renderMarkdown(m.text) : ""}`;
+    scrollDown();
+  };
+  const toolFor = async (name, args) => {
+    const a = { ...args };
+    if (agentTab != null && !(name === "browser_tabs" && a.action === "new") && a.tabId == null) a.tabId = agentTab;
+    const r = await callTool(name, a);
+    if (name === "browser_tabs" && a.action === "new" && !r.isError) {
+      const id = textOf(r).match(/\[(\d+)\]/); if (id) agentTab = Number(id[1]);
+    }
+    return r;
+  };
+  try {
+    if (tabId == null) throw new Error("Open a web page first.");
+    const result = await runAgent({
+      task,
+      signal: controller.signal,
+      confirmActions: !!state.settings.confirmActions,
+      callTool: toolFor,
+      askChat: (prompt, signal) => askChat(prompt, { signal }),
+      confirm: (s) => new Promise((resolve) => {
+        confirmResolver = resolve;
+        render(`<div class="confirm"><p>${esc(state.profile.assistant)} wants to <strong>${esc(describeAction(s.tool, s.args))}</strong>.${s.thought ? ` ${esc(s.thought)}` : ""}</p><div class="row-actions"><button type="button" class="btn-primary sm" data-confirm="yes">Allow</button><button type="button" class="btn-secondary sm" data-confirm="no">Stop</button></div></div>`);
+      }),
+      onEvent: (e) => {
+        if (e.kind === "thinking") { render(`<span class="thinking"><span class="loader"></span><span>Step ${e.step}: deciding what to do</span></span>`); }
+        if (e.kind === "act") { m.steps.push({ status: "running", title: describeAction(e.tool, e.args), why: e.thought }); render(); }
+        if (e.kind === "result") {
+          const s = m.steps[m.steps.length - 1];
+          if (s) { s.status = e.ok ? "ok" : "fail"; s.result = e.text.split("\n")[0].slice(0, 200); if (e.ok) s.title = e.text.split("\n")[0].slice(0, 140) || s.title; }
+          render();
+        }
+      },
+    });
+    if (result.done) m.text = result.done;
+    else if (result.ask) m.text = `**${state.profile.assistant} needs your input:** ${result.ask}`;
+    else if (result.stopped) m.text = "_Stopped._";
+    else if (result.error) m.text = `**Could not finish:** ${result.error}`;
+    render();
+  } catch (err) {
+    m.text = err.name === "AbortError" ? "_Stopped._" : `**Could not finish:** ${err.message}`;
+    render();
+  } finally {
+    confirmResolver?.(false); confirmResolver = null;
+    setBusy(null);
+    persist();
+  }
+}
+
+// ── Human-readable tool names ────────────────────────────────────────────────
+
+function describeAction(tool, args = {}) {
+  const t = args.ref ? `element ${args.ref}` : args.selector ? args.selector : "";
+  switch (tool) {
+    case "browser_click": return `Click ${t || `at ${args.x}, ${args.y}`}`;
+    case "browser_type": return `Type "${String(args.text ?? "").slice(0, 40)}"${t ? ` into ${t}` : ""}`;
+    case "browser_fill_form": return `Fill ${args.fields?.length ?? 0} fields`;
+    case "browser_select_option": return `Choose ${(args.values ?? []).join(", ")}`;
+    case "browser_press_key": return `Press ${args.key}`;
+    case "browser_hover": return `Hover ${t}`;
+    case "browser_scroll": return args.ref ? `Scroll to ${t}` : `Scroll ${args.direction ?? "down"}`;
+    case "browser_navigate": return `Go to ${args.url}`;
+    case "browser_wait_for": return args.text ? `Wait for "${args.text}"` : `Wait ${args.timeMs ?? ""}ms`;
+    case "browser_find": return `Find "${args.query}"`;
+    case "browser_get_text": return "Read the page";
+    case "browser_snapshot": return "Look at the page";
+    case "browser_tabs": return args.action === "new" ? `Open ${args.url ?? "a new tab"}` : `Tabs: ${args.action ?? "list"}`;
+    case "browser_handle_dialog": return `${args.accept === false ? "Dismiss" : "Accept"} the dialog`;
+    case "browser_handoff": return "Ask you to take over";
+    case "browser_console": return "Check the console";
+    case "browser_network": return "Check network requests";
+    case "browser_network_request": return `Inspect request ${args.requestId}`;
+    case "browser_screenshot": return "Take a screenshot";
+    case "browser_evaluate": return "Run a script";
+    case "browser_audit": return "Audit the page";
+    case "browser_resize": return `Resize to ${args.preset ?? `${args.width}x${args.height}`}`;
+    case "browser_highlight": return `Point at ${t}`;
+    case "browser_status": return "Check the connection";
+    case "browser_drag": return "Drag and drop";
+    default: return tool.replace(/^browser_/, "").replace(/_/g, " ");
+  }
+}
+
+// ── Activity ─────────────────────────────────────────────────────────────────
+
+let seenActivity = 0;
+
+function onActivity(evt) {
+  if (evt.kind === "start" || evt.kind === "end") {
+    state.activity.set(evt.entry.id, evt.entry);
+    if (state.activity.size > 200) state.activity.delete(state.activity.keys().next().value);
+    renderActivity();
+    renderStatus();
+  }
+  if (evt.kind === "paused") { state.paused = evt.paused; renderStatus(); renderBanners(); renderActivity(); }
+}
+
+function timeAgo(ts) {
+  const s = Math.round((Date.now() - ts) / 1000);
+  if (s < 5) return "now";
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.round(s / 60)}m ago`;
+  return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function renderActivity() {
+  const list = [...state.activity.values()].reverse();
+  $("#activity-empty").hidden = list.length > 0;
+  $("#activity-list").innerHTML = list.map((e) => {
+    const cls = e.ok === null ? "running" : e.ok ? "ok" : "fail";
+    const ic = e.ok === null ? "time" : e.ok ? "success" : "error";
+    let args = {};
+    try { args = JSON.parse(e.args); } catch {}
+    const title = describeAction(e.name, args);
+    return `<li class="${cls}">${icon(ic, 16)}<span class="a-title" title="${esc(e.name)}">${esc(title)}</span>
+      <span class="a-meta"><span class="tag ${e.source === "ide" ? "purple" : "blue"}">${e.source === "ide" ? esc(state.profile.agentShort) : "Panel"}</span>${e.ms != null ? `${e.ms}ms` : ""}</span>
+      <span class="a-detail" title="${esc(e.summary)}">${esc((e.summary || "Running").replace(/^#+\s*/, ""))} · ${timeAgo(e.ts)}</span></li>`;
+  }).join("");
+  const btn = $("#pause-toggle");
+  btn.innerHTML = `${icon(state.paused ? "play" : "pause", 16)}${state.paused ? `Resume ${esc(state.profile.assistant)}` : `Pause ${esc(state.profile.assistant)}`}`;
+  renderCounts();
+}
+
+$("#pause-toggle").addEventListener("click", () => send({ type: state.paused ? "resume" : "pause" }));
+
+// ── Console & network ────────────────────────────────────────────────────────
+
+function pushLog(kind, entry) {
+  const list = state.logs[kind];
+  if (kind === "network") {
+    const i = list.findIndex((e) => e.id === entry.id);
+    if (i >= 0) list[i] = entry; else list.push(entry);
+  } else {
+    const last = list[list.length - 1];
+    if (last && last.text === entry.text && last.level === entry.level) last.count = (last.count ?? 1) + 1; else list.push(entry);
+  }
+  if (list.length > 400) list.splice(0, list.length - 400);
+  scheduleLogRender();
+}
+
+let logRenderQueued = false;
+function scheduleLogRender() {
+  if (logRenderQueued) return;
+  logRenderQueued = true;
+  requestAnimationFrame(() => { logRenderQueued = false; renderConsole(); renderNetwork(); renderCounts(); });
+}
+
+const LEVEL_ICON = { error: "error", warn: "warning", warning: "warning", info: "info", log: "chevronRight", debug: "chevronRight" };
+
+function renderConsole() {
+  const f = state.consoleFilter;
+  const list = state.logs.console.filter((e) => f === "all" || e.level === f || (f === "warn" && e.level === "warning")).slice(-300);
+  $("#console-empty").hidden = list.length > 0;
+  $("#console-list").innerHTML = list.map((e, i) => `<li class="${esc(e.level)}">${icon(LEVEL_ICON[e.level] ?? "chevronRight", 16)}<span class="text">${esc(e.text)}</span><span class="meta">${e.count > 1 ? `x${e.count} ` : ""}</span>${e.level === "error" ? `<button type="button" class="row-ask" data-ask-console="${i}">Ask Bob</button>` : ""}</li>`).join("");
+  const box = $("#console-list"); box.scrollTop = box.scrollHeight;
+}
+
+function isApi(e) { return e.type === "xmlhttprequest" || /\/api\/|graphql|\.json(\?|$)/i.test(e.url); }
+
+function renderNetwork() {
+  const f = state.networkFilter;
+  const list = state.logs.network.filter((e) => f === "all" || (f === "failed" && (e.error || e.status >= 400)) || (f === "api" && isApi(e))).slice(-300);
+  $("#network-empty").hidden = list.length > 0;
+  $("#network-list").innerHTML = list.map((e) => {
+    const bad = e.error || e.status >= 400;
+    const tag = e.error ? `<span class="tag red" title="${esc(e.error)}">failed</span>` : e.status == null ? `<span class="tag">…</span>` : `<span class="tag ${bad ? "red" : e.status >= 300 ? "" : "green"}">${e.status}</span>`;
+    let path = e.url;
+    try { const u = new URL(e.url); path = u.host === new URL(state.tab?.url ?? "").host ? u.pathname + u.search : u.host + u.pathname; } catch {}
+    return `<li class="${bad ? "error" : ""}" title="${esc(e.url)}">${tag}<span class="method">${esc(e.method)}</span><span class="url">${esc(path)}</span><span class="meta">${e.duration != null ? `${e.duration}ms` : ""}</span>${bad ? `<button type="button" class="row-ask" data-ask-request="${esc(e.id)}">Ask Bob</button>` : ""}</li>`;
+  }).join("");
+}
+
+function renderCounts() {
+  const errors = state.logs.console.filter((e) => e.level === "error").length;
+  const failed = state.logs.network.filter((e) => e.error || e.status >= 400).length;
+  const running = runningActivity().length;
+  const newActivity = state.view === "activity" ? 0 : Math.max(0, state.activity.size - seenActivity);
+  setCount("#count-console", errors);
+  setCount("#count-network", failed);
+  const ca = $("#count-activity");
+  ca.hidden = !(running || newActivity);
+  ca.textContent = running ? "•" : newActivity > 99 ? "99+" : newActivity;
+}
+function setCount(sel, n) { const el = $(sel); el.hidden = !n; el.textContent = n > 99 ? "99+" : n; }
+
+function bindSwitcher(sel, key, render) {
+  $(sel).addEventListener("click", (e) => {
+    const b = e.target.closest("[data-filter]"); if (!b) return;
+    state[key] = b.dataset.filter;
+    for (const x of $(sel).querySelectorAll("[data-filter]")) x.setAttribute("aria-checked", x === b);
+    render();
+  });
+}
+bindSwitcher("#console-filter", "consoleFilter", renderConsole);
+bindSwitcher("#network-filter", "networkFilter", renderNetwork);
+
+$("#console-clear").addEventListener("click", () => { send({ type: "clear_logs", tabId: state.logs.tabId, which: "console" }); state.logs.console = []; renderConsole(); renderCounts(); });
+$("#network-clear").addEventListener("click", () => { send({ type: "clear_logs", tabId: state.logs.tabId, which: "network" }); state.logs.network = []; renderNetwork(); renderCounts(); });
+
+function askAboutErrors(only) {
+  const errs = only ? [only] : state.logs.console.filter((e) => e.level === "error").slice(-15);
+  if (!errs.length) { submitAsk("The console has no errors. Is there anything else on this page that looks wrong?"); return; }
+  const list = errs.map((e) => `- ${e.text.slice(0, 1500)}`).join("\n");
+  submitAsk(`Explain ${errs.length === 1 ? "this console error" : "these console errors"}: the likely root cause and how to fix it.`, `CONSOLE ERRORS:\n${list}`);
+}
+
+async function askAboutRequest(requestId) {
+  const ids = requestId ? [requestId] : state.logs.network.filter((e) => e.error || e.status >= 400).slice(-3).map((e) => e.id);
+  if (!ids.length) { submitAsk("No requests failed on this page. Summarize what the page loads and anything slow."); return; }
+  const details = [];
+  for (const id of ids) {
+    const r = await callTool("browser_network_request", { tabId: state.logs.tabId, requestId: id });
+    details.push(textOf(r).slice(0, 6000));
+  }
+  submitAsk(`Why did ${ids.length === 1 ? "this request" : "these requests"} fail, and how do I fix it?`, `FAILED REQUEST DETAILS:\n${details.join("\n\n---\n\n")}`);
+}
+
+function submitAsk(text, extraContext = "") {
+  if (state.busy) return;
+  setMode("ask");
+  showView("chat");
+  addMessage({ role: "user", text });
+  runAsk(text, { extraContext });
+}
+
+$("#console-ask").addEventListener("click", () => askAboutErrors());
+$("#network-ask").addEventListener("click", () => askAboutRequest());
+$("#console-list").addEventListener("click", (e) => { const b = e.target.closest("[data-ask-console]"); if (b) { const f = state.consoleFilter; const list = state.logs.console.filter((x) => f === "all" || x.level === f).slice(-300); askAboutErrors(list[+b.dataset.askConsole]); } });
+$("#network-list").addEventListener("click", (e) => { const b = e.target.closest("[data-ask-request]"); if (b) askAboutRequest(b.dataset.askRequest); });
+
+// ── Settings ─────────────────────────────────────────────────────────────────
+
+function openSettings() { $("#settings").hidden = false; renderSettings(); $("#close-settings").focus(); }
+function closeSettings() { $("#settings").hidden = true; $("#open-settings").focus(); }
+$("#open-settings").addEventListener("click", openSettings);
+$("#status").addEventListener("click", openSettings);
+$("#close-settings").addEventListener("click", closeSettings);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#settings").hidden) closeSettings(); });
+
+function renderSettings() {
+  const n = state.native;
+  const rows = [
+    ["Helper", n.connected ? `Connected (v${n.host?.hostVersion ?? "?"})` : `Not connected${n.error ? `: ${n.error}` : ""}`],
+    [cap(state.profile.chatLabel), !state.chat.checked ? "Checking…" : state.chat.ok ? (state.chat.version || "Ready") : (state.chat.error || "Not found")],
+    ["MCP bridge", n.host?.pipe ?? "Not running"],
+    ["Node.js", n.host?.node ?? "-"],
+  ];
+  $("#conn-info").innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(String(v))}</dd>`).join("");
+  const s = state.settings;
+  for (const r of $$('input[name="ideAccess"]')) r.checked = r.value === (s.ideAccess ?? "full");
+  $("#set-confirm").checked = !!s.confirmActions;
+  $("#set-cursor").checked = s.showCursor !== false;
+  $("#set-scripts").checked = s.allowScripts !== false;
+  $("#blocked-list").innerHTML = (s.blockedSites ?? []).map((h) => `<li>${esc(h)}<button type="button" data-unblock="${esc(h)}" aria-label="Unblock ${esc(h)}">${icon("close", 12)}</button></li>`).join("");
+  const c = state.credit;
+  const credit = c?.text ? ` · ${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.text)}</a>` : esc(c.text)}.` : "";
+  $("#about").innerHTML = `Periscope ${esc(state.version)}${credit}<br>Troubleshoot with <code>node scripts/setup.mjs --doctor</code>.`;
+}
+
+const saveSetting = (patch) => send({ type: "settings_set", patch });
+$$('input[name="ideAccess"]').forEach((r) => r.addEventListener("change", () => saveSetting({ ideAccess: r.value })));
+$("#set-confirm").addEventListener("change", (e) => saveSetting({ confirmActions: e.target.checked }));
+$("#set-cursor").addEventListener("change", (e) => saveSetting({ showCursor: e.target.checked }));
+$("#set-scripts").addEventListener("change", (e) => saveSetting({ allowScripts: e.target.checked }));
+function addBlocked(host) {
+  host = String(host ?? "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  if (!host) return;
+  const list = new Set(state.settings.blockedSites ?? []); list.add(host);
+  saveSetting({ blockedSites: [...list] });
+}
+$("#block-add").addEventListener("click", () => { addBlocked($("#block-input").value); $("#block-input").value = ""; });
+$("#block-input").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#block-add").click(); });
+$("#block-current").addEventListener("click", () => { try { addBlocked(new URL(state.tab.url).hostname); } catch {} });
+$("#blocked-list").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-unblock]"); if (!b) return;
+  saveSetting({ blockedSites: (state.settings.blockedSites ?? []).filter((h) => h !== b.dataset.unblock) });
+});
+$("#reconnect").addEventListener("click", () => { state.chat.checked = false; send({ type: "reconnect" }); });
+$("#check-chat").addEventListener("click", () => { state.chat.checked = false; renderSettings(); send({ type: "check_chat" }); });
+
+// Banner buttons
+$("#banners").addEventListener("click", async (e) => {
+  const a = e.target.closest("[data-action]");
+  if (a?.dataset.action === "reconnect") { state.chat.checked = false; send({ type: "reconnect" }); }
+  if (a?.dataset.action === "resume") send({ type: "resume" });
+  if (a?.dataset.action === "check-chat") { state.chat.checked = false; send({ type: "check_chat" }); }
+  const c = e.target.closest("[data-copy-text]");
+  if (c) { await navigator.clipboard.writeText(c.dataset.copyText); flash(c, "Copied"); }
+});
+
+// ── Context menu hand-off ────────────────────────────────────────────────────
+
+async function consumePendingAsk() {
+  const { slPendingAsk: p } = await chrome.storage.session.get("slPendingAsk").catch(() => ({}));
+  if (!p || Date.now() - p.ts > 60000) return;
+  await chrome.storage.session.remove("slPendingAsk");
+  if (p.kind === "selection") {
+    submitAsk(`Explain this: "${p.text.slice(0, 500)}"`);
+  } else if (p.element) {
+    const el = p.element;
+    submitAsk(`Explain this ${el.tag} element and its styling. Point out anything that looks wrong.`,
+      `ELEMENT:\nselector: ${el.selector}\ntext: ${el.text}\nbox: ${JSON.stringify(el.box)}\nstyles: ${JSON.stringify(el.styles)}\nHTML:\n${el.outerHTML}`);
+  }
+}
+
+// ── Start ────────────────────────────────────────────────────────────────────
+
+(async () => {
+  hydrateIcons();
+  await loadBrand();
+  // ?window=<id> lets the panel follow another window (used by the test harness
+  // to open the panel as a normal page next to the page under test).
+  const forced = Number(new URLSearchParams(location.search).get("window"));
+  state.windowId = forced || (await chrome.windows.getCurrent()).id;
+  await restore();
+  await refreshTab();
+  renderWelcomeIfEmpty();
+  connect();
+  renderStatus();
+  setInterval(() => { if (state.view === "activity") renderActivity(); }, 15000);
+  input.focus();
+})();

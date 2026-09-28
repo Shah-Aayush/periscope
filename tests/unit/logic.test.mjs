@@ -1,0 +1,84 @@
+// Pure logic shared by the extension: redaction, Markdown safety, agent parsing.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+await import(pathToFileURL(path.join(REPO, "extension", "security.js")));
+const { renderMarkdown } = await import(pathToFileURL(path.join(REPO, "extension", "panel", "markdown.js")));
+const Sec = globalThis.PeriscopeSecurity;
+
+test("redaction removes common secret shapes", () => {
+  const cases = [
+    "Authorization: Bearer abcdefghijklmnopqrstuvwxyz012345",
+    "token ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+    "key sk-live-abcdefghijklmnopqrstuvwx",
+    "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJqYW5lIn0.c2lnbmF0dXJlc2lnbmF0dXJl",
+    "aws AKIAABCDEFGHIJKLMNOP",
+    '{"password":"hunter2hunter2"}',
+  ];
+  for (const c of cases) assert.match(Sec.redactString(c), /\[REDACTED\]/, c);
+  assert.equal(Sec.redactString("nothing secret here"), "nothing secret here");
+});
+
+test("header redaction always hides credentials", () => {
+  const h = Sec.redactHeaders({ Authorization: "x", Cookie: "a=b", "Content-Type": "application/json" });
+  assert.equal(h.Authorization, "[REDACTED]");
+  assert.equal(h.Cookie, "[REDACTED]");
+  assert.equal(h["Content-Type"], "application/json");
+});
+
+test("markdown escapes HTML and only links http(s)", () => {
+  const html = renderMarkdown('<img src=x onerror=alert(1)> [x](javascript:alert(1)) [ok](https://example.com) **b**');
+  assert.ok(!html.includes("<img"), html);
+  assert.ok(!html.includes('href="javascript'), html);
+  assert.ok(html.includes('href="https://example.com"'));
+  assert.ok(html.includes("<strong>b</strong>"));
+});
+
+test("markdown renders code, lists and tables", () => {
+  const html = renderMarkdown("```js\nconst a = '<b>';\n```\n- one\n- two\n\n| a | b |\n| --- | --- |\n| 1 | 2 |");
+  assert.ok(html.includes("&lt;b&gt;"));
+  assert.ok(html.includes("<ul><li>one</li><li>two</li></ul>"));
+  assert.ok(html.includes("<th>a</th>") && html.includes("<td>2</td>"));
+});
+
+test("agent accepts JSON wrapped in prose or code fences", async () => {
+  // agent.js is an ES module with no browser dependencies at import time.
+  const mod = await import(pathToFileURL(path.join(REPO, "extension", "panel", "agent.js")));
+  assert.ok(mod.runAgent);
+  const events = [];
+  const replies = [
+    'Sure! ```json\n{"thought":"type","tool":"browser_type","args":{"ref":"e1","text":"hi { there }"}}\n```',
+    'Done: {"thought":"ok","done":"All set."}',
+  ];
+  let n = 0;
+  const res = await mod.runAgent({
+    task: "t",
+    signal: new AbortController().signal,
+    callTool: async (name) => ({ content: [{ type: "text", text: name === "browser_snapshot" ? "- textbox [ref=e1]" : "Typed." }] }),
+    askChat: async () => replies[n++],
+    onEvent: (e) => events.push(e.kind),
+    confirm: async () => true,
+    confirmActions: false,
+  });
+  assert.equal(res.done, "All set.");
+  assert.ok(events.includes("act") && events.includes("result"));
+});
+
+test("agent stops when a confirmation is declined", async () => {
+  const mod = await import(pathToFileURL(path.join(REPO, "extension", "panel", "agent.js")));
+  let called = false;
+  const res = await mod.runAgent({
+    task: "t",
+    signal: new AbortController().signal,
+    callTool: async (name) => { if (name === "browser_click") called = true; return { content: [{ type: "text", text: "" }] }; },
+    askChat: async () => '{"tool":"browser_click","args":{"ref":"e2"}}',
+    onEvent: () => {},
+    confirm: async () => false,
+    confirmActions: true,
+  });
+  assert.equal(res.stopped, true);
+  assert.equal(called, false);
+});

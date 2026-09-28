@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Periscope</title>
+  <link rel="stylesheet" href="sidebar.css">
+</head>
+<body>
+<div class="app" id="app">
+
+  <header class="hdr">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" fill="#0f62fe"/><path d="M9.2 7.6c-.7-.3-1.4.4-1.1 1.1l5.8 15.2c.3.8 1.3.8 1.7.1l2.5-4.8c.4-.7.9-1.3 1.7-1.5l5-1.9c.8-.3.8-1.3 0-1.6z" fill="#fff"/></svg>
+      <span class="brand-name">Periscope</span>
+      <span class="brand-for" id="brand-for"></span>
+    </div>
+    <button type="button" class="status" id="status">
+      <span class="status-dot" aria-hidden="true"></span><span class="status-text" id="status-text">Connecting</span>
+    </button>
+    <div class="hdr-actions">
+      <button type="button" class="icon-btn" id="new-chat" data-icon="add" aria-label="New chat" title="New chat"></button>
+      <button type="button" class="icon-btn" id="open-settings" data-icon="settings" aria-label="Settings" title="Settings"></button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="Periscope views">
+    <button type="button" role="tab" class="tab" id="tab-chat" data-view="chat" aria-selected="true" aria-controls="view-chat">Chat</button>
+    <button type="button" role="tab" class="tab" id="tab-activity" data-view="activity" aria-selected="false" aria-controls="view-activity" tabindex="-1">Activity<span class="count" id="count-activity" hidden></span></button>
+    <button type="button" role="tab" class="tab" id="tab-console" data-view="console" aria-selected="false" aria-controls="view-console" tabindex="-1">Console<span class="count error" id="count-console" hidden></span></button>
+    <button type="button" role="tab" class="tab" id="tab-network" data-view="network" aria-selected="false" aria-controls="view-network" tabindex="-1">Network<span class="count error" id="count-network" hidden></span></button>
+  </nav>
+
+  <div class="banners" id="banners" aria-live="polite"></div>
+
+  <main class="views">
+    <!-- Chat -->
+    <section class="view" id="view-chat" role="tabpanel" aria-labelledby="tab-chat">
+      <div class="messages" id="messages" aria-live="polite"></div>
+      <div class="composer">
+        <div class="context" id="context" title="">
+          <img class="context-icon" id="context-icon" alt="" width="16" height="16">
+          <span class="context-title" id="context-title">No page</span>
+        </div>
+        <div class="field">
+          <label class="sr-only" for="input" data-t="Message {assistant}">Message</label>
+          <textarea id="input" rows="1" placeholder="Ask about this page" style="overflow-y:hidden"></textarea>
+        </div>
+        <div class="composer-row">
+          <div class="switcher" role="radiogroup" aria-label="Mode">
+            <button type="button" role="radio" class="switch" data-mode="ask" aria-checked="true" data-t-title="{assistant} answers questions about the page">Ask</button>
+            <button type="button" role="radio" class="switch" data-mode="act" aria-checked="false" data-t-title="{assistant} clicks, types and navigates to do the task">Act</button>
+          </div>
+          <span class="hint" id="hint" title="Shift+Enter for a new line">Enter to send</span>
+          <button type="button" class="btn-primary icon-only" id="send" data-icon="send" aria-label="Send"></button>
+          <button type="button" class="btn-danger icon-only" id="stop" data-icon="stop" aria-label="Stop" hidden></button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Activity -->
+    <section class="view" id="view-activity" role="tabpanel" aria-labelledby="tab-activity" hidden>
+      <div class="toolbar">
+        <div class="toolbar-title">
+          <strong data-t="What {assistant} did in this browser">What happened in this browser</strong>
+          <span class="muted" data-t="From {agent} and from this panel">From your agent and this panel</span>
+        </div>
+        <button type="button" class="btn-tertiary sm" id="pause-toggle" data-icon="pause">Pause</button>
+      </div>
+      <ol class="activity" id="activity-list"></ol>
+      <div class="empty" id="activity-empty">
+        <p class="empty-title">Nothing yet</p>
+        <p data-t="When {agent} or this panel uses the browser, every step shows up here with what it did and how long it took.">Every step shows up here.</p>
+      </div>
+    </section>
+
+    <!-- Console -->
+    <section class="view" id="view-console" role="tabpanel" aria-labelledby="tab-console" hidden>
+      <div class="toolbar">
+        <div class="switcher sm" role="radiogroup" aria-label="Console level" id="console-filter">
+          <button type="button" role="radio" class="switch" data-filter="all" aria-checked="true">All</button>
+          <button type="button" role="radio" class="switch" data-filter="error" aria-checked="false">Errors</button>
+          <button type="button" role="radio" class="switch" data-filter="warn" aria-checked="false">Warnings</button>
+        </div>
+        <div class="toolbar-actions">
+          <button type="button" class="btn-tertiary sm" id="console-ask" data-icon="debug"><span data-t="Ask {assistant}">Ask</span></button>
+          <button type="button" class="icon-btn sm" id="console-clear" data-icon="trash" aria-label="Clear console" title="Clear"></button>
+        </div>
+      </div>
+      <ol class="log" id="console-list"></ol>
+      <div class="empty" id="console-empty">
+        <p class="empty-title">No console messages</p>
+        <p>Periscope records this tab's console from the moment the page loads, even when this panel is closed.</p>
+      </div>
+    </section>
+
+    <!-- Network -->
+    <section class="view" id="view-network" role="tabpanel" aria-labelledby="tab-network" hidden>
+      <div class="toolbar">
+        <div class="switcher sm" role="radiogroup" aria-label="Request filter" id="network-filter">
+          <button type="button" role="radio" class="switch" data-filter="all" aria-checked="true">All</button>
+          <button type="button" role="radio" class="switch" data-filter="failed" aria-checked="false">Failed</button>
+          <button type="button" role="radio" class="switch" data-filter="api" aria-checked="false">API</button>
+        </div>
+        <div class="toolbar-actions">
+          <button type="button" class="btn-tertiary sm" id="network-ask" data-icon="debug"><span data-t="Ask {assistant}">Ask</span></button>
+          <button type="button" class="icon-btn sm" id="network-clear" data-icon="trash" aria-label="Clear requests" title="Clear"></button>
+        </div>
+      </div>
+      <ol class="log net" id="network-list"></ol>
+      <div class="empty" id="network-empty">
+        <p class="empty-title">No requests</p>
+        <p>Reload the page to see every request it makes, with status and timing.</p>
+      </div>
+    </section>
+  </main>
+
+  <!-- Settings drawer -->
+  <aside class="drawer" id="settings" hidden aria-labelledby="settings-title" role="dialog" aria-modal="true">
+    <div class="drawer-hdr">
+      <h2 id="settings-title">Settings</h2>
+      <button type="button" class="icon-btn" id="close-settings" data-icon="close" aria-label="Close settings"></button>
+    </div>
+    <div class="drawer-body">
+      <section class="group">
+        <h3>Connection</h3>
+        <dl class="kv" id="conn-info"></dl>
+        <div class="row-actions">
+          <button type="button" class="btn-secondary sm" id="reconnect" data-icon="renew">Reconnect</button>
+          <button type="button" class="btn-tertiary sm" id="check-chat" data-icon="terminal"><span data-t="Check {chat}">Check chat</span></button>
+        </div>
+      </section>
+
+      <section class="group">
+        <h3 data-t="{agentCap} access">Agent access</h3>
+        <p class="helper" data-t="What {agent} (and any other MCP client) may do in this browser.">What MCP clients may do in this browser.</p>
+        <div class="radios" role="radiogroup" aria-label="Agent access">
+          <label class="radio"><input type="radio" name="ideAccess" value="full"><span><strong>Full control</strong><br><span class="muted">Read pages, click, type and navigate</span></span></label>
+          <label class="radio"><input type="radio" name="ideAccess" value="read"><span><strong>Read only</strong><br><span class="muted">Snapshots, screenshots, console and network</span></span></label>
+          <label class="radio"><input type="radio" name="ideAccess" value="off"><span><strong>Off</strong><br><span class="muted" data-t="{agentCap} cannot use the browser">Agents cannot use the browser</span></span></label>
+        </div>
+      </section>
+
+      <section class="group">
+        <h3>Behaviour</h3>
+        <label class="toggle"><input type="checkbox" id="set-confirm"><span class="toggle-ui" aria-hidden="true"></span><span>Ask me before each action in Act mode</span></label>
+        <label class="toggle"><input type="checkbox" id="set-cursor"><span class="toggle-ui" aria-hidden="true"></span><span data-t="Show {assistant}'s cursor on the page">Show the cursor on the page</span></label>
+        <label class="toggle"><input type="checkbox" id="set-scripts"><span class="toggle-ui" aria-hidden="true"></span><span data-t="Allow {agent} to run JavaScript in pages">Allow running JavaScript in pages</span></label>
+      </section>
+
+      <section class="group">
+        <h3>Blocked sites</h3>
+        <p class="helper" data-t="{assistant} never reads or acts on these sites, from {agent} or this panel.">Never read or act on these sites.</p>
+        <ul class="chips" id="blocked-list"></ul>
+        <div class="inline-form">
+          <label class="sr-only" for="block-input">Site to block</label>
+          <input id="block-input" type="text" placeholder="bank.example.com">
+          <button type="button" class="btn-secondary sm" id="block-add">Add</button>
+          <button type="button" class="btn-tertiary sm" id="block-current">Block this site</button>
+        </div>
+      </section>
+
+      <section class="group">
+        <h3>About</h3>
+        <p class="helper" id="about"></p>
+      </section>
+    </div>
+  </aside>
+</div>
+<script type="module" src="panel/app.js"></script>
+</body>
+</html>

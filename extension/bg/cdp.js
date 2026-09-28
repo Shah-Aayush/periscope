@@ -1,0 +1,197 @@
+/**
+ * bg/cdp.js: Chrome DevTools Protocol helpers over chrome.debugger.
+ *
+ * Real input events (mouse, keyboard) go through CDP so pages see trusted
+ * events, exactly as if the user did it. Attaching shows Chrome's "started
+ * debugging this browser" bar; that is Chrome's own safety notice and cannot
+ * be hidden by an extension.
+ */
+
+const attached = new Set();
+const dialogs = new Map(); // tabId -> { type, message, defaultPrompt }
+const cdpRequests = new Map(); // tabId -> Map(url -> [{ requestId, method, ts }])
+const listeners = new Set();
+
+export function onCdpEvent(fn) { listeners.add(fn); }
+
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  const tabId = source.tabId;
+  if (!tabId) return;
+  if (method === "Page.javascriptDialogOpening") dialogs.set(tabId, { type: params.type, message: params.message, defaultPrompt: params.defaultPrompt });
+  if (method === "Page.javascriptDialogClosed") dialogs.delete(tabId);
+  if (method === "Network.requestWillBeSent") {
+    if (!cdpRequests.has(tabId)) cdpRequests.set(tabId, new Map());
+    const byUrl = cdpRequests.get(tabId);
+    const list = byUrl.get(params.request.url) ?? [];
+    list.push({ requestId: params.requestId, method: params.request.method, ts: Date.now(), postData: params.request.postData });
+    if (list.length > 5) list.shift();
+    byUrl.set(params.request.url, list);
+    if (byUrl.size > 500) byUrl.delete(byUrl.keys().next().value);
+  }
+  for (const fn of listeners) { try { fn(tabId, method, params); } catch {} }
+});
+
+chrome.debugger.onDetach.addListener((source) => {
+  if (!source.tabId) return;
+  attached.delete(source.tabId);
+  dialogs.delete(source.tabId);
+});
+
+export function isAttached(tabId) { return attached.has(tabId); }
+
+export async function attach(tabId) {
+  if (attached.has(tabId)) return;
+  try {
+    await chrome.debugger.attach({ tabId }, "1.3");
+  } catch (err) {
+    if (!/already attached/i.test(err.message)) throw new Error(`Could not control this tab: ${err.message}`);
+  }
+  attached.add(tabId);
+  await send(tabId, "Page.enable").catch(() => {});
+  await send(tabId, "Network.enable", { maxPostDataSize: 65536 }).catch(() => {});
+}
+
+export async function detach(tabId) {
+  if (!attached.has(tabId)) return;
+  attached.delete(tabId);
+  try { await chrome.debugger.detach({ tabId }); } catch {}
+}
+
+export function send(tabId, method, params = {}) {
+  return chrome.debugger.sendCommand({ tabId }, method, params);
+}
+
+export function pendingDialog(tabId) { return dialogs.get(tabId) ?? null; }
+export function clearDialog(tabId) { dialogs.delete(tabId); }
+
+/** Find the CDP requestId for a URL near a timestamp, to fetch its body. */
+export function cdpRequestFor(tabId, url, method, ts) {
+  const list = cdpRequests.get(tabId)?.get(url);
+  if (!list?.length) return null;
+  let best = null;
+  for (const r of list) {
+    if (method && r.method !== method) continue;
+    if (!best || Math.abs(r.ts - ts) < Math.abs(best.ts - ts)) best = r;
+  }
+  return best;
+}
+
+// ── Mouse ────────────────────────────────────────────────────────────────────
+
+const BUTTON_MASK = { left: 1, right: 2, middle: 4 };
+const MODIFIER_BITS = { Alt: 1, Control: 2, Meta: 4, Shift: 8 };
+
+export function modifierMask(mods = []) {
+  return mods.reduce((m, k) => m | (MODIFIER_BITS[k] ?? 0), 0);
+}
+
+export async function mouseMove(tabId, x, y, modifiers = 0) {
+  await send(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y, modifiers });
+}
+
+export async function click(tabId, x, y, { button = "left", clickCount = 1, modifiers = 0 } = {}) {
+  await mouseMove(tabId, x, y, modifiers);
+  for (let i = 1; i <= clickCount; i++) {
+    await send(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button, buttons: BUTTON_MASK[button], clickCount: i, modifiers });
+    await send(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button, buttons: 0, clickCount: i, modifiers });
+  }
+}
+
+export async function drag(tabId, from, to) {
+  await mouseMove(tabId, from.x, from.y);
+  await send(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x: from.x, y: from.y, button: "left", buttons: 1, clickCount: 1 });
+  const steps = 12;
+  for (let i = 1; i <= steps; i++) {
+    const x = from.x + ((to.x - from.x) * i) / steps;
+    const y = from.y + ((to.y - from.y) * i) / steps;
+    await send(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "left", buttons: 1 });
+    await new Promise((r) => setTimeout(r, 16));
+  }
+  await send(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x: to.x, y: to.y, button: "left", buttons: 0, clickCount: 1 });
+}
+
+export async function wheel(tabId, x, y, deltaX, deltaY) {
+  await send(tabId, "Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX, deltaY });
+}
+
+// ── Keyboard ─────────────────────────────────────────────────────────────────
+
+const KEYS = {
+  Enter: { code: "Enter", keyCode: 13, text: "\r" }, Tab: { code: "Tab", keyCode: 9 }, Escape: { code: "Escape", keyCode: 27 },
+  Backspace: { code: "Backspace", keyCode: 8 }, Delete: { code: "Delete", keyCode: 46 }, Space: { key: " ", code: "Space", keyCode: 32, text: " " },
+  ArrowUp: { code: "ArrowUp", keyCode: 38 }, ArrowDown: { code: "ArrowDown", keyCode: 40 },
+  ArrowLeft: { code: "ArrowLeft", keyCode: 37 }, ArrowRight: { code: "ArrowRight", keyCode: 39 },
+  Home: { code: "Home", keyCode: 36 }, End: { code: "End", keyCode: 35 }, PageUp: { code: "PageUp", keyCode: 33 }, PageDown: { code: "PageDown", keyCode: 34 },
+  Insert: { code: "Insert", keyCode: 45 },
+  Shift: { code: "ShiftLeft", keyCode: 16 }, Control: { code: "ControlLeft", keyCode: 17 }, Alt: { code: "AltLeft", keyCode: 18 }, Meta: { code: "MetaLeft", keyCode: 91 },
+};
+for (let i = 1; i <= 12; i++) KEYS[`F${i}`] = { code: `F${i}`, keyCode: 111 + i };
+const ALIASES = { Esc: "Escape", Return: "Enter", Del: "Delete", Up: "ArrowUp", Down: "ArrowDown", Left: "ArrowLeft", Right: "ArrowRight", Ctrl: "Control", Cmd: "Meta", Command: "Meta", Option: "Alt", Super: "Meta", " ": "Space" };
+
+function keyDef(name) {
+  const key = ALIASES[name] ?? name;
+  if (KEYS[key]) return { key: KEYS[key].key ?? key, ...KEYS[key] };
+  if (key.length === 1) {
+    const upper = key.toUpperCase();
+    const isLetter = /[a-z]/i.test(key);
+    const isDigit = /[0-9]/.test(key);
+    return {
+      key, text: key,
+      code: isLetter ? `Key${upper}` : isDigit ? `Digit${key}` : "",
+      keyCode: isLetter ? upper.charCodeAt(0) : isDigit ? key.charCodeAt(0) : 0,
+    };
+  }
+  throw new Error(`Unknown key "${name}". Use names like Enter, Tab, Escape, ArrowDown, F5, or a single character.`);
+}
+
+/** Press a combo like "Control+Shift+K" or a single key like "Enter". */
+export async function pressKey(tabId, combo) {
+  const parts = String(combo).split("+").map((p) => p.trim()).filter(Boolean);
+  if (!parts.length && combo === "+") parts.push("+");
+  const main = keyDef(parts.pop());
+  const mods = parts.map((p) => ALIASES[p] ?? p);
+  const modifiers = modifierMask(mods);
+  for (const m of mods) {
+    const d = keyDef(m);
+    await send(tabId, "Input.dispatchKeyEvent", { type: "rawKeyDown", key: d.key, code: d.code, windowsVirtualKeyCode: d.keyCode, modifiers });
+  }
+  // Text is only inserted for plain or shifted keys; Ctrl/Meta combos are commands.
+  const withText = main.text && !(modifiers & (MODIFIER_BITS.Control | MODIFIER_BITS.Meta | MODIFIER_BITS.Alt));
+  const commands = [];
+  const isMac = (await chrome.runtime.getPlatformInfo()).os === "mac";
+  if (isMac && modifiers & MODIFIER_BITS.Meta) {
+    const map = { a: "selectAll", c: "copy", v: "paste", x: "cut", z: "undo" };
+    if (map[main.key?.toLowerCase()]) commands.push(map[main.key.toLowerCase()]);
+  }
+  await send(tabId, "Input.dispatchKeyEvent", {
+    type: withText ? "keyDown" : "rawKeyDown", key: main.key, code: main.code, windowsVirtualKeyCode: main.keyCode,
+    text: withText ? main.text : undefined, unmodifiedText: withText ? main.text : undefined, modifiers,
+    commands: commands.length ? commands : undefined,
+  });
+  await send(tabId, "Input.dispatchKeyEvent", { type: "keyUp", key: main.key, code: main.code, windowsVirtualKeyCode: main.keyCode, modifiers });
+  for (const m of mods.reverse()) {
+    const d = keyDef(m);
+    await send(tabId, "Input.dispatchKeyEvent", { type: "keyUp", key: d.key, code: d.code, windowsVirtualKeyCode: d.keyCode, modifiers: 0 });
+  }
+}
+
+export async function insertText(tabId, text) {
+  await send(tabId, "Input.insertText", { text });
+}
+
+// ── Screenshots ──────────────────────────────────────────────────────────────
+
+export async function screenshot(tabId, { fullPage = false, clip = null } = {}) {
+  const params = { format: "jpeg", quality: 80, captureBeyondViewport: false };
+  if (fullPage) {
+    const m = await send(tabId, "Page.getLayoutMetrics");
+    const size = m.cssContentSize ?? m.contentSize;
+    params.captureBeyondViewport = true;
+    params.clip = { x: 0, y: 0, width: Math.min(size.width, 4000), height: Math.min(size.height, 12000), scale: 1 };
+  } else if (clip) {
+    params.clip = { ...clip, scale: 1 };
+  }
+  const res = await send(tabId, "Page.captureScreenshot", params);
+  if (!res?.data) throw new Error("Screenshot returned no data");
+  return res.data; // base64 jpeg
+}

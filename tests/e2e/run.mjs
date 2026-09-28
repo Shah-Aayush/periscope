@@ -1,0 +1,374 @@
+#!/usr/bin/env node
+/**
+ * End-to-end check of the whole chain, with a real Chrome:
+ *
+ *   MCP client (SDK) -> mcp-server -> native host -> extension -> page
+ *
+ * Usage (from tests/):  node e2e/run.mjs [--keep-open] [--shots]
+ *   --keep-open  leave Chrome running at the end to look around
+ *   --shots      save screenshots to tests/e2e/out for the README
+ *
+ * Needs `node scripts/setup.mjs` to have registered the native host. Uses an
+ * isolated bridge pipe and a mock `bob`, so a real install is not disturbed.
+ */
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import {
+  REPO, EXT_ID, TEST_PIPE, sleep, startServer, launchChrome, stopChrome, loadExtension, attachPage, mcpClient, textOf, findOverlayButton,
+} from "./lib.mjs";
+
+const args = new Set(process.argv.slice(2));
+const OUT = path.join(REPO, "tests", "e2e", "out");
+const BASE = "http://127.0.0.1:8765";
+const mockBob = path.join(REPO, "tests", "e2e", "fixtures", process.platform === "win32" ? "bob.cmd" : "bob");
+const env = { PERISCOPE_PIPE: TEST_PIPE, PERISCOPE_CHAT: "bob", PERISCOPE_CHAT_BIN: mockBob };
+
+const results = [];
+async function check(name, fn) {
+  const t0 = Date.now();
+  try {
+    const detail = await fn();
+    results.push({ name, ok: true, ms: Date.now() - t0 });
+    console.log(`  PASS ${name} (${Date.now() - t0}ms)${detail ? ` - ${detail}` : ""}`);
+  } catch (err) {
+    results.push({ name, ok: false, ms: Date.now() - t0, err: err.message });
+    console.log(`  FAIL ${name} (${Date.now() - t0}ms)\n       ${err.message.split("\n").join("\n       ")}`);
+  }
+}
+function expect(cond, msg) { if (!cond) throw new Error(msg); }
+
+let chrome, server, mcp;
+try {
+  console.log("Setup");
+  const setup = spawnSync(process.execPath, [path.join(REPO, "scripts", "setup.mjs"), "--clients", "none"], { encoding: "utf8" });
+  expect(setup.status === 0, `setup failed:\n${setup.stdout}\n${setup.stderr}`);
+  server = await startServer(8765);
+  chrome = await launchChrome({ env });
+  console.log(`  Chrome ${chrome.version.Browser}`);
+  const id = await loadExtension(chrome);
+  console.log(`  extension loaded as ${id}`);
+  expect(id === EXT_ID, `extension ID ${id} != pinned ${EXT_ID}`);
+  mcp = await mcpClient(env);
+
+  console.log("\nConnection");
+  await check("browser_status reports connected", async () => {
+    let t = "";
+    for (let i = 0; i < 20; i++) {
+      const r = await mcp.callTool({ name: "browser_status", arguments: {} });
+      t = textOf(r);
+      if (!r.isError) break;
+      await sleep(500);
+    }
+    expect(t.includes("Connected: yes"), t);
+    return t.split("\n")[1];
+  });
+
+  console.log("\nNavigation and reading");
+  await check("browser_navigate loads the playground", async () => {
+    const r = await mcp.callTool({ name: "browser_navigate", arguments: { url: `${BASE}/playground/` } });
+    expect(!r.isError && textOf(r).includes("Acme Service Desk"), textOf(r));
+  });
+
+  await check("browser_console kept a log line from page load", async () => {
+    const info = textOf(await mcp.callTool({ name: "browser_console", arguments: { level: "info" } }));
+    expect(info.includes("Playground ready"), `page-load log missing: ${info}`);
+  });
+
+  let snap = "";
+  await check("browser_snapshot lists controls with refs", async () => {
+    const r = await mcp.callTool({ name: "browser_snapshot", arguments: {} });
+    snap = textOf(r);
+    expect(/textbox "Your name".*\[ref=e\d+\]/.test(snap), snap.slice(0, 1500));
+    expect(/combobox "Team"/.test(snap), "no Team combobox");
+    expect(/button "Create ticket"/.test(snap), "no submit button");
+    return `${snap.split("\n").length} lines`;
+  });
+  const ref = (re) => { const m = snap.match(re); if (!m) throw new Error(`ref not found for ${re}`); return m[1]; };
+
+  await check("browser_snapshot interactive filter is smaller", async () => {
+    const r = await mcp.callTool({ name: "browser_snapshot", arguments: { filter: "interactive" } });
+    expect(textOf(r).length < snap.length, "interactive not smaller");
+  });
+
+  await check("browser_get_text returns markdown", async () => {
+    const t = textOf(await mcp.callTool({ name: "browser_get_text", arguments: {} }));
+    expect(t.includes("# Service desk playground") || t.includes("Service desk playground"), t.slice(0, 500));
+    expect(t.includes("| ID | Summary | Priority |"), "table not rendered as markdown");
+  });
+
+  await check("browser_find locates by text", async () => {
+    const t = textOf(await mcp.callTool({ name: "browser_find", arguments: { query: "Load tickets" } }));
+    expect(/button "Load tickets".*\[ref=e\d+\]/.test(t), t);
+  });
+
+  console.log("\nActing");
+  await check("browser_type into name (ref)", async () => {
+    const r = await mcp.callTool({ name: "browser_type", arguments: { ref: ref(/textbox "Your name".*\[ref=(e\d+)\]/), text: "Ada Lovelace" } });
+    expect(!r.isError && textOf(r).includes("Ada Lovelace"), textOf(r));
+  });
+
+  if (args.has("--shots")) {
+    fs.mkdirSync(OUT, { recursive: true });
+    const page = await attachPage(chrome, "/playground/");
+    const cursorShot = mcp.callTool({ name: "browser_click", arguments: { ref: ref(/combobox "Team".*\[ref=(e\d+)\]/) } });
+    await sleep(260);
+    const shot = await page.send("Page.captureScreenshot", { format: "png" });
+    fs.writeFileSync(path.join(OUT, "cursor-in-action.png"), Buffer.from(shot.data, "base64"));
+    await cursorShot;
+    await mcp.callTool({ name: "browser_press_key", arguments: { key: "Escape" } });
+    page.close();
+  }
+
+  await check("browser_fill_form: select, radio, checkbox, textarea", async () => {
+    const r = await mcp.callTool({
+      name: "browser_fill_form", arguments: {
+        fields: [
+          { ref: ref(/textbox "Work email".*\[ref=(e\d+)\]/), value: "ada@example.com" },
+          { ref: ref(/combobox "Team".*\[ref=(e\d+)\]/), value: "Security" },
+          { ref: ref(/radio "High".*\[ref=(e\d+)\]/), value: true },
+          { ref: ref(/checkbox "Email me updates".*\[ref=(e\d+)\]/), value: true },
+          { ref: ref(/textbox "Details".*\[ref=(e\d+)\]/), value: "Laptop will not join the VPN." },
+        ],
+      },
+    });
+    expect(!r.isError, textOf(r));
+    return textOf(r).split("\n")[0];
+  });
+
+  await check("browser_click submits; page shows result", async () => {
+    const r = await mcp.callTool({ name: "browser_click", arguments: { ref: ref(/button "Create ticket".*\[ref=(e\d+)\]/) } });
+    expect(!r.isError, textOf(r));
+    const w = await mcp.callTool({ name: "browser_wait_for", arguments: { text: "Ticket 1043 created", timeoutMs: 5000 } });
+    expect(!w.isError, textOf(w));
+    const t = textOf(await mcp.callTool({ name: "browser_find", arguments: { query: "Ticket 1043" } }));
+    expect(t.includes("sec") && t.includes("high") && t.includes("email updates on"), t);
+  });
+
+  await check("browser_hover reveals a menu", async () => {
+    const t0 = textOf(await mcp.callTool({ name: "browser_find", arguments: { query: "More" } }));
+    const r = t0.match(/button "More".*\[ref=(e\d+)\]/);
+    expect(r, t0);
+    await mcp.callTool({ name: "browser_hover", arguments: { ref: r[1] } });
+    const t = textOf(await mcp.callTool({ name: "browser_find", arguments: { query: "Export CSV" } }));
+    expect(/menuitem "Export CSV"/.test(t), t);
+  });
+
+  await check("browser_press_key sends a shortcut", async () => {
+    await mcp.callTool({ name: "browser_console", arguments: { clear: true } });
+    await mcp.callTool({ name: "browser_press_key", arguments: { key: "Control+K" } });
+    await sleep(200);
+    const t = textOf(await mcp.callTool({ name: "browser_console", arguments: { search: "Shortcut" } }));
+    expect(t.includes("Shortcut: focus name"), t);
+  });
+
+  await check("browser_drag moves a pointer-driven slider", async () => {
+    const t = textOf(await mcp.callTool({ name: "browser_find", arguments: { query: "#slider" } }));
+    const knob = textOf(await mcp.callTool({ name: "browser_find", arguments: { query: "#knob" } })).match(/\[ref=(e\d+)\]/)[1];
+    const sl = t.match(/\[ref=(e\d+)\]/)[1];
+    const r = await mcp.callTool({ name: "browser_drag", arguments: { fromRef: knob, toRef: sl } });
+    expect(!r.isError, textOf(r));
+    const v = textOf(await mcp.callTool({ name: "browser_evaluate", arguments: { expression: "document.querySelector('#volume').textContent" } }));
+    expect(Number(JSON.parse(v)) > 20, `volume ${v}`);
+    return `volume ${v}`;
+  });
+
+  await check("browser_handle_dialog accepts a confirm()", async () => {
+    const del = textOf(await mcp.callTool({ name: "browser_find", arguments: { query: "Delete all" } })).match(/\[ref=(e\d+)\]/)[1];
+    const clicking = mcp.callTool({ name: "browser_click", arguments: { ref: del } });
+    await sleep(700);
+    const d = await mcp.callTool({ name: "browser_handle_dialog", arguments: { accept: true } });
+    expect(!d.isError, textOf(d));
+    await clicking;
+    const w = await mcp.callTool({ name: "browser_wait_for", arguments: { text: "All tickets deleted", timeoutMs: 4000 } });
+    expect(!w.isError, textOf(w));
+  });
+
+  await check("browser_scroll reaches the bottom", async () => {
+    let t = "";
+    for (let i = 0; i < 6 && !t.includes("bottom of page"); i++) t = textOf(await mcp.callTool({ name: "browser_scroll", arguments: { direction: "down" } }));
+    expect(t.includes("bottom of page"), t);
+    await mcp.callTool({ name: "browser_scroll", arguments: { direction: "up", amount: 5000 } });
+  });
+
+  console.log("\nDebugging");
+  await check("browser_console has errors from before we asked", async () => {
+    const load = textOf(await mcp.callTool({ name: "browser_find", arguments: { query: "Load tickets" } })).match(/\[ref=(e\d+)\]/)[1];
+    await mcp.callTool({ name: "browser_click", arguments: { ref: load } });
+    await sleep(400);
+    const t = textOf(await mcp.callTool({ name: "browser_console", arguments: { level: "error" } }));
+    expect(t.includes("Failed to load tickets: HTTP 500"), t);
+    expect(!t.includes("sk-live-abcdefghijklmnopqrstuvwx"), "secret leaked in console output");
+  });
+
+  let failedId = null;
+  await check("browser_network shows the failing call", async () => {
+    const t = textOf(await mcp.callTool({ name: "browser_network", arguments: { status: "failed" } }));
+    const m = t.match(/\[([^\]]+)\] 500 GET .*\/api\/tickets\?page=2/);
+    expect(m, t);
+    failedId = m[1];
+  });
+
+  await check("browser_network_request returns body, redacted", async () => {
+    const t = textOf(await mcp.callTool({ name: "browser_network_request", arguments: { requestId: failedId } }));
+    expect(t.includes("database timeout"), t);
+    expect(!t.includes("sk-live-abcdefghijklmnopqrstuvwx"), `secret leaked:\n${t}`);
+  });
+
+  await check("POST Authorization header is redacted", async () => {
+    const t = textOf(await mcp.callTool({ name: "browser_network", arguments: { filter: "/api/tickets" } }));
+    const post = t.match(/\[([^\]]+)\] 201 POST/);
+    expect(post, t);
+    const d = textOf(await mcp.callTool({ name: "browser_network_request", arguments: { requestId: post[1] } }));
+    expect(!d.includes("eyJhbGciOiJIUzI1NiJ9"), `JWT leaked:\n${d}`);
+    expect(d.includes("Ada Lovelace"), "request body missing");
+  });
+
+  await check("browser_audit finds the planted issues", async () => {
+    const t = textOf(await mcp.callTool({ name: "browser_audit", arguments: {} }));
+    expect(t.includes("broken-image"), t);
+    expect(t.includes("missing-alt"), t);
+    expect(t.includes("Failed requests (") , t);
+    return `${(t.match(/^- /gm) ?? []).length} findings`;
+  });
+
+  await check("browser_screenshot returns an image", async () => {
+    const r = await mcp.callTool({ name: "browser_screenshot", arguments: {} });
+    const img = r.content.find((c) => c.type === "image");
+    expect(img && img.data.length > 10000, textOf(r));
+    if (args.has("--shots")) fs.writeFileSync(path.join(OUT, "screenshot-tool.jpg"), Buffer.from(img.data, "base64"));
+    return `${Math.round(img.data.length / 1024)} KB base64`;
+  });
+
+  await check("browser_screenshot of one element", async () => {
+    const tbl = textOf(await mcp.callTool({ name: "browser_find", arguments: { query: "table" } })).match(/\[ref=(e\d+)\]/)[1];
+    const r = await mcp.callTool({ name: "browser_screenshot", arguments: { ref: tbl } });
+    expect(r.content.some((c) => c.type === "image"), textOf(r));
+  });
+
+  await check("browser_resize to mobile and back", async () => {
+    const r = await mcp.callTool({ name: "browser_resize", arguments: { preset: "mobile" } });
+    expect(!r.isError, textOf(r));
+    const w = textOf(await mcp.callTool({ name: "browser_evaluate", arguments: { expression: "[screen.width, matchMedia('(max-width: 400px)').matches]" } }));
+    expect(JSON.parse(w)[0] === 390, `screen ${w}`);
+    await mcp.callTool({ name: "browser_resize", arguments: { preset: "reset" } });
+  });
+
+  await check("browser_highlight points at an element", async () => {
+    const r = await mcp.callTool({ name: "browser_highlight", arguments: { selector: "#load", label: "Click here to load tickets", durationMs: 3000 } });
+    expect(!r.isError, textOf(r));
+    if (args.has("--shots")) {
+      const page = await attachPage(chrome, "/playground/");
+      const shot = await page.send("Page.captureScreenshot", { format: "png" });
+      fs.writeFileSync(path.join(OUT, "highlight.png"), Buffer.from(shot.data, "base64"));
+      page.close();
+    }
+  });
+
+  await check("browser_handoff waits for the user", async () => {
+    const waiting = mcp.callTool({ name: "browser_handoff", arguments: { message: "Please sign in with your company account, then click Continue.", timeoutMs: 20000 } });
+    await sleep(1200);
+    const page = await attachPage(chrome, "/playground/");
+    if (args.has("--shots")) {
+      const shot = await page.send("Page.captureScreenshot", { format: "png" });
+      fs.writeFileSync(path.join(OUT, "handoff.png"), Buffer.from(shot.data, "base64"));
+    }
+    // Press "Continue" the way a user would: a real click on the card's button.
+    // The card is bottom-right, 360px wide; the primary button is its right half.
+    const m = await page.send("Runtime.evaluate", { expression: "JSON.stringify([innerWidth, innerHeight])", returnByValue: true });
+    const [w, h] = JSON.parse(m.result.value);
+    const x = w - 16 - 90, y = h - 16 - 24;
+    for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+    page.close();
+    const r = await waiting;
+    expect(!r.isError && textOf(r).includes("Continue"), textOf(r));
+  });
+
+  console.log("\nSafety");
+  await check("pause blocks tools, resume restores", async () => {
+    const page = await attachPage(chrome, "/playground/");
+    await page.send("Runtime.evaluate", { expression: "0" });
+    page.close();
+    // Pause the way the page banner does it (message from content script).
+    const sw = (await (await fetch(`http://127.0.0.1:${chrome.port}/json/list`)).json()).find((t) => t.type === "service_worker" && t.url.includes(EXT_ID));
+    expect(sw, "service worker target not found");
+    const { cdpConnect } = await import("./lib.mjs");
+    const s = await cdpConnect(sw.webSocketDebuggerUrl);
+    const run = (expr) => s.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
+    await run("periscope.tools.setPaused(true)");
+    const r = await mcp.callTool({ name: "browser_snapshot", arguments: {} });
+    expect(r.isError && textOf(r).includes("paused"), textOf(r));
+    await run("periscope.tools.setPaused(false)");
+    const r2 = await mcp.callTool({ name: "browser_snapshot", arguments: { filter: "interactive" } });
+    expect(!r2.isError, textOf(r2));
+    s.close();
+  });
+
+  await check("the Stop button on the page pauses, Resume resumes", async () => {
+    await mcp.callTool({ name: "browser_highlight", arguments: { selector: "h1", durationMs: 1000 } });
+    await sleep(400);
+    const page = await attachPage(chrome, "/playground/");
+    const clickLabel = async (label) => {
+      const b = await findOverlayButton(page, label);
+      expect(b, `no "${label}" button in the page banner`);
+      for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x: b.x, y: b.y, button: "left", clickCount: 1 });
+      await sleep(400);
+    };
+    await clickLabel("Stop");
+    const r = await mcp.callTool({ name: "browser_snapshot", arguments: {} });
+    expect(r.isError && textOf(r).includes("paused"), `after Stop: ${textOf(r).slice(0, 200)}`);
+    await clickLabel("Resume");
+    const r2 = await mcp.callTool({ name: "browser_snapshot", arguments: { filter: "interactive" } });
+    expect(!r2.isError, `after Resume: ${textOf(r2).slice(0, 200)}`);
+    page.close();
+  });
+
+  await check("blocked sites cannot be opened", async () => {
+    const sw = (await (await fetch(`http://127.0.0.1:${chrome.port}/json/list`)).json()).find((t) => t.type === "service_worker" && t.url.includes(EXT_ID));
+    const { cdpConnect } = await import("./lib.mjs");
+    const s = await cdpConnect(sw.webSocketDebuggerUrl);
+    const run = (expr) => s.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
+    await run("periscope.tools.saveSettings({ blockedSites: ['bank.example.com'] })");
+    try {
+      const r = await mcp.callTool({ name: "browser_navigate", arguments: { url: "https://bank.example.com/login" } });
+      expect(r.isError && textOf(r).includes("blocked"), textOf(r));
+      const r2 = await mcp.callTool({ name: "browser_tabs", arguments: { action: "new", url: "https://www.bank.example.com/" } });
+      expect(r2.isError && textOf(r2).includes("blocked"), textOf(r2));
+    } finally {
+      await run("periscope.tools.saveSettings({ blockedSites: [] })");
+      s.close();
+    }
+  });
+
+  await check("restricted pages give a clear error", async () => {
+    await mcp.callTool({ name: "browser_tabs", arguments: { action: "new", url: "chrome://version" } });
+    const r = await mcp.callTool({ name: "browser_snapshot", arguments: {} });
+    expect(r.isError && textOf(r).includes("does not let extensions"), textOf(r));
+    await mcp.callTool({ name: "browser_tabs", arguments: { action: "close" } });
+  });
+
+  await check("browser_tabs lists and selects", async () => {
+    const t = textOf(await mcp.callTool({ name: "browser_tabs", arguments: {} }));
+    const m = t.match(/\[(\d+)\] Acme Service Desk/);
+    expect(m, t);
+    const s = await mcp.callTool({ name: "browser_tabs", arguments: { action: "select", tabId: Number(m[1]) } });
+    expect(!s.isError, textOf(s));
+  });
+} catch (err) {
+  console.log(`\nHARNESS ERROR: ${err.stack}`);
+  results.push({ name: "harness", ok: false, err: err.message });
+} finally {
+  const failed = results.filter((r) => !r.ok);
+  console.log(`\n${results.length - failed.length}/${results.length} passed${failed.length ? `; failed: ${failed.map((f) => f.name).join(", ")}` : ""}`);
+  if (failed.length) {
+    // Evidence for intermittent failures: the helper's view of the same run.
+    const log = path.join(os.homedir(), ".periscope", "host.log");
+    if (fs.existsSync(log)) console.log(`\nLast lines of ${log}:\n${fs.readFileSync(log, "utf8").trim().split("\n").slice(-25).join("\n")}`);
+  }
+  try { await mcp?.close(); } catch {}
+  if (!args.has("--keep-open")) { await stopChrome(chrome); server?.close(); }
+  process.exitCode = failed.length ? 1 : 0;
+  if (!args.has("--keep-open")) setTimeout(() => process.exit(process.exitCode), 500);
+}

@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Acme Service Desk</title>
+<style>
+  :root { --bg: #f4f4f4; --layer: #ffffff; --text: #161616; --muted: #525252; --line: #e0e0e0; --blue: #0f62fe; --red: #da1e28; --green: #24a148; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.43 "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); letter-spacing: .16px; }
+  header { height: 48px; background: #161616; color: #f4f4f4; display: flex; align-items: center; padding: 0 16px; gap: 24px; }
+  header b { font-weight: 600; }
+  nav { display: flex; gap: 4px; position: relative; }
+  nav > a, nav > .menu > button { color: #c6c6c6; text-decoration: none; padding: 14px 12px; font: inherit; background: none; border: 0; cursor: pointer; }
+  nav > a:hover, nav > .menu > button:hover { color: #fff; background: #353535; }
+  .menu { position: relative; }
+  .menu .items { display: none; position: absolute; top: 48px; left: 0; background: #262626; min-width: 180px; z-index: 5; }
+  .menu:hover .items, .menu:focus-within .items { display: block; }
+  .menu .items a { display: block; color: #f4f4f4; padding: 12px 16px; text-decoration: none; }
+  .menu .items a:hover { background: #393939; }
+  main { max-width: 1040px; margin: 32px auto; padding: 0 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+  section { background: var(--layer); padding: 24px; }
+  h1 { grid-column: 1 / -1; font-size: 28px; font-weight: 400; margin: 0; }
+  h2 { font-size: 20px; font-weight: 400; margin: 0 0 16px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 16px 0 8px; }
+  input[type=text], input[type=email], select, textarea { width: 100%; height: 40px; border: 0; border-bottom: 1px solid #8d8d8d; background: #f4f4f4; padding: 0 16px; font: inherit; }
+  textarea { height: 72px; padding: 11px 16px; resize: vertical; }
+  .choices { display: flex; gap: 16px; }
+  .choices label, .check { display: inline-flex; gap: 8px; align-items: center; margin: 0; font-size: 14px; color: var(--text); }
+  button.primary { margin-top: 24px; height: 48px; padding: 0 64px 0 16px; background: var(--blue); color: #fff; border: 0; font: inherit; cursor: pointer; }
+  button.primary:hover { background: #0353e9; }
+  button.ghost { height: 40px; padding: 0 16px; background: transparent; color: var(--blue); border: 1px solid var(--blue); font: inherit; cursor: pointer; }
+  table { width: 100%; border-collapse: collapse; margin-top: 16px; }
+  th, td { text-align: left; padding: 12px 8px; border-bottom: 1px solid var(--line); }
+  th { background: #e0e0e0; font-weight: 600; }
+  .note { padding: 12px 16px; margin-top: 16px; border-left: 3px solid var(--green); background: #defbe6; }
+  .note.error { border-color: var(--red); background: #fff1f1; }
+  .hidden { display: none; }
+  .tag { display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 12px; background: #e0e0e0; }
+  .tag.high { background: #ffd7d9; color: #750e13; } .tag.low { background: #d0e2ff; color: #002d9c; }
+  .banner { width: 220px; white-space: nowrap; overflow: visible; font-size: 18px; border: 1px dashed #c6c6c6; padding: 8px; }
+  .slider { position: relative; height: 32px; background: #e0e0e0; margin-top: 16px; }
+  .slider .knob { position: absolute; left: 0; top: 0; width: 32px; height: 32px; background: var(--blue); cursor: grab; touch-action: none; }
+  .tall { grid-column: 1 / -1; height: 900px; background: linear-gradient(#fff, #e8e8e8); display: flex; align-items: flex-end; }
+  .tall p { margin: 24px; }
+</style>
+</head>
+<body>
+<header>
+  <b>Acme</b> Service Desk
+  <nav aria-label="Main">
+    <a href="#tickets">Tickets</a>
+    <a href="#reports">Reports</a>
+    <div class="menu">
+      <button type="button" aria-haspopup="true">More</button>
+      <div class="items" role="menu">
+        <a href="#export" role="menuitem" id="export-item">Export CSV</a>
+        <a href="#settings" role="menuitem">Settings</a>
+      </div>
+    </div>
+  </nav>
+</header>
+
+<main>
+  <h1>Service desk playground</h1>
+
+  <section aria-labelledby="new-ticket">
+    <h2 id="new-ticket">New ticket</h2>
+    <form id="ticket-form" novalidate>
+      <label for="name">Your name</label>
+      <input id="name" name="name" type="text" placeholder="Jane Doe" required>
+      <label for="email">Work email</label>
+      <input id="email" name="email" type="email" placeholder="jane@example.com">
+      <label for="team">Team</label>
+      <select id="team" name="team">
+        <option value="">Choose a team</option>
+        <option value="net">Networking</option>
+        <option value="sec">Security</option>
+        <option value="db">Databases</option>
+      </select>
+      <label>Priority</label>
+      <div class="choices" role="radiogroup" aria-label="Priority">
+        <label><input type="radio" name="priority" value="low" checked> Low</label>
+        <label><input type="radio" name="priority" value="high"> High</label>
+      </div>
+      <label for="details">Details</label>
+      <textarea id="details" name="details"></textarea>
+      <p><label class="check"><input type="checkbox" id="notify" name="notify"> Email me updates</label></p>
+      <button class="primary" type="submit">Create ticket</button>
+      <div id="result" class="note hidden" role="status"></div>
+    </form>
+  </section>
+
+  <section aria-labelledby="queue">
+    <h2 id="queue">Queue</h2>
+    <button class="ghost" type="button" id="load">Load tickets</button>
+    <button class="ghost" type="button" id="delete-all">Delete all</button>
+    <div id="load-status" class="note error hidden" role="alert"></div>
+    <table aria-label="Tickets">
+      <thead><tr><th>ID</th><th>Summary</th><th>Priority</th></tr></thead>
+      <tbody id="rows">
+        <tr><td>1041</td><td>VPN drops every hour</td><td><span class="tag high">High</span></td></tr>
+        <tr><td>1042</td><td>Password reset loop</td><td><span class="tag low">Low</span></td></tr>
+      </tbody>
+    </table>
+    <h2 style="margin-top:24px">Volume</h2>
+    <div class="slider" id="slider" aria-label="Volume slider"><div class="knob" id="knob" role="slider" aria-label="Volume" aria-valuenow="0" tabindex="0"></div></div>
+    <p>Volume: <output id="volume">0</output>%</p>
+    <div class="banner">Scheduled maintenance this Saturday night</div>
+    <img src="/missing-logo.png" width="48" height="48">
+  </section>
+
+  <div class="tall" id="bottom"><p id="footer-text">You reached the bottom of the page.</p></div>
+</main>
+
+<script>
+  const $ = (s) => document.querySelector(s);
+  console.info("Playground ready");
+
+  $("#ticket-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(e.target));
+    const out = $("#result");
+    if (!data.name) { out.textContent = "Name is required."; out.className = "note error"; return; }
+    const res = await fetch("/api/tickets", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJqYW5lIn0.c2lnbmF0dXJlc2lnbmF0dXJl" }, body: JSON.stringify(data) });
+    const body = await res.json();
+    out.textContent = `Ticket ${body.id} created for ${data.name} (${data.team || "no team"}, ${data.priority}${data.notify ? ", email updates on" : ""}).`;
+    out.className = "note";
+  });
+
+  $("#load").addEventListener("click", async () => {
+    const res = await fetch("/api/tickets?page=2");
+    if (!res.ok) {
+      const msg = `Failed to load tickets: HTTP ${res.status}`;
+      console.error(msg, await res.text());
+      const s = $("#load-status"); s.textContent = msg; s.classList.remove("hidden");
+    }
+  });
+
+  $("#delete-all").addEventListener("click", () => {
+    const yes = confirm("Delete every ticket?");
+    const s = $("#load-status");
+    s.textContent = yes ? "All tickets deleted." : "Nothing deleted.";
+    s.classList.remove("hidden");
+  });
+
+  const knob = $("#knob"), slider = $("#slider");
+  knob.addEventListener("pointerdown", (e) => {
+    knob.setPointerCapture(e.pointerId);
+    const move = (ev) => {
+      const r = slider.getBoundingClientRect();
+      const x = Math.max(0, Math.min(r.width - 32, ev.clientX - r.left - 16));
+      knob.style.left = `${x}px`;
+      const pct = Math.round((x / (r.width - 32)) * 100);
+      $("#volume").textContent = pct; knob.setAttribute("aria-valuenow", pct);
+    };
+    const up = () => { knob.removeEventListener("pointermove", move); knob.removeEventListener("pointerup", up); };
+    knob.addEventListener("pointermove", move); knob.addEventListener("pointerup", up);
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("#name").focus(); console.log("Shortcut: focus name"); }
+  });
+</script>
+</body>
+</html>

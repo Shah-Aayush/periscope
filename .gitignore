@@ -1,0 +1,15 @@
+# OS / editors
+.DS_Store
+.vscode/
+.idea/
+*.swp
+
+# Local agent scratch
+.bob/
+
+# Test harness
+tests/node_modules/
+tests/e2e/out/
+
+# Packaging
+*.zip
