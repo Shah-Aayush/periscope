@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const require = createRequire(import.meta.url);
 const bob = require(path.join(REPO, "native-host", "backends", "bob.js"));
-const { versionAtLeast } = require(path.join(REPO, "native-host", "chat.js"));
+const { versionAtLeast, parseShellEnv } = require(path.join(REPO, "native-host", "chat.js"));
 
 function feed(lines) {
   let text = "";
@@ -59,9 +59,18 @@ test("reports error results", () => {
   assert.match(feed([{ type: "error", message: "boom" }]).error, /boom/);
 });
 
-test("expired sign-in is recognised and explained", () => {
+test("a missing or expired API key is recognised and explained", () => {
   assert.ok(bob.authError.test("Error: Request Failed. Invalid or expired API key."));
-  assert.match(bob.authHelp, /run `bob` once/i);
+  assert.ok(bob.authError.test("Error: Bob API key is required. Set BOB_API_KEY environment variable."));
+  assert.deepEqual(bob.requiredEnv, ["BOB_API_KEY"]);
+  assert.match(bob.authHelp, /BOB_API_KEY/);
+});
+
+test("the login shell environment is read between markers, without shell noise", () => {
+  const out = `zsh: no job control\n__m__${JSON.stringify({ BOB_API_KEY: "k", PATH: "/a:/b", PWD: "/x", SHLVL: "2" })}__m__\n`;
+  assert.deepEqual(parseShellEnv(out, "__m__"), { BOB_API_KEY: "k", PATH: "/a:/b" });
+  assert.deepEqual(parseShellEnv("the profile printed nothing useful", "__m__"), {});
+  assert.deepEqual(parseShellEnv("__m__{broken__m__", "__m__"), {});
 });
 
 test("version check refuses Bob Shell 1.x", () => {

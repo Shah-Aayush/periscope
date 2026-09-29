@@ -30,7 +30,7 @@
 const fs = require("fs");
 const net = require("net");
 const { bridgePath, stateDir, logPath } = require("../shared/bridge-path");
-const { resolveChat, runChat, checkChat, describeChat, BRAND } = require("./chat");
+const { resolveChat, runChat, checkChat, describeChat, shellEnvReady, BRAND } = require("./chat");
 
 const HOST_VERSION = "5.0.0";
 const PIPE_PATH = bridgePath();
@@ -81,8 +81,14 @@ function readExtensionMessages(onMessage) {
 
 const activeChats = new Map(); // id -> ChildProcess
 
-function handleChat({ id, prompt }) {
+async function handleChat({ id, prompt }) {
   if (!prompt) { sendToExtension({ id, type: "error", text: "No prompt." }); return; }
+  // Stand-in until the CLI starts, so Stop works while the shell profile loads.
+  const pending = { kill() { this.aborted = true; } };
+  activeChats.set(id, pending);
+  await shellEnvReady();
+  if (pending.aborted || activeChats.get(id) !== pending) return;
+  activeChats.delete(id);
   const child = runChat(resolveChat(), prompt, {
     onChunk: (text) => sendToExtension({ id, type: "chunk", text }),
     onStatus: (text) => sendToExtension({ id, type: "status", text }),
@@ -105,11 +111,11 @@ function handleAbort({ id }) {
 function handleWarmup({ id }) {
   const started = Date.now();
   const chat = resolveChat();
-  checkChat(chat, (r) => {
+  shellEnvReady().then(() => checkChat(chat, (r) => {
     const elapsed = Math.round((Date.now() - started) / 1000);
     if (r.ok) sendToExtension({ id, type: "warmup_done", elapsed, version: `${chat.backend.label} ${r.version}`.trim() });
     else sendToExtension({ id, type: "warmup_error", elapsed, text: r.error });
-  });
+  }));
 }
 
 // ── Bridge server ────────────────────────────────────────────────────────────
@@ -241,6 +247,9 @@ function shutdown() {
 
 log(`host ${HOST_VERSION} starting, node ${process.version}, chat=${JSON.stringify(describeChat(resolveChat()))}`);
 tryListen();
+// Load the shell profile now, so the first question does not wait for it.
+const envStarted = Date.now();
+shellEnvReady().then((env) => { if (process.platform !== "win32") log(`shell environment: ${Object.keys(env).length} variables in ${Date.now() - envStarted}ms`); });
 
 process.stdin.resume();
 readExtensionMessages((msg) => {

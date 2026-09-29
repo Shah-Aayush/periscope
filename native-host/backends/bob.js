@@ -23,7 +23,7 @@ const text = (v) => (typeof v === "string" ? v : Array.isArray(v) ? v.map((p) =>
 module.exports = {
   id: "bob",
   label: "Bob Shell",
-  install: "Install Bob Shell 2 or later, then run `bob` once in a terminal to sign in.",
+  install: "Install Bob Shell 2 or later and set BOB_API_KEY in your shell profile.",
   command: "bob",
   minVersion: "2.0.0",
   // PATH comes first (see chat.js locate); these cover installs Chrome's
@@ -76,6 +76,10 @@ module.exports = {
       },
     };
   },
-  authError: /auth|login|sign in|credential|unauthori[sz]ed|invalid or expired api key|expired/i,
-  authHelp: "Your Bob Shell sign-in has expired or is missing. Run `bob` once in a terminal to sign in again, then retry.",
+  // Headless `bob run` authenticates with BOB_API_KEY only (measured on 2.0.5:
+  // "Bob API key is required. Set BOB_API_KEY environment variable."). The
+  // helper reads it from the user's login shell, see shellEnvReady in chat.js.
+  requiredEnv: ["BOB_API_KEY"],
+  authError: /auth|login|sign in|credential|unauthori[sz]ed|api key|expired/i,
+  authHelp: "Bob Shell could not use your API key. Set a valid BOB_API_KEY in your shell profile (for example ~/.zshrc), check that `bob run \"hi\"` answers in a new terminal, then ask again.",
 };

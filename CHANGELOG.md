@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Chat CLIs that need an API key from the shell profile (for example Bob Shell's `BOB_API_KEY`) now get it: Periscope loads the login shell's environment, since Chrome starts the helper outside any terminal. `--doctor` checks keys a CLI declares it needs.
+- Clicking **Cancel** on Chrome's "started debugging this browser" bar now pauses Periscope until you click Resume.
+
 ## 5.0.0
 
 First public release.

@@ -16,9 +16,9 @@ function frame(obj) {
   return Buffer.concat([hdr, body]);
 }
 
-function startHost(pipe, stateDir) {
+function startHost(pipe, stateDir, env = { ...process.env, PERISCOPE_SHELL_ENV: "0" }) {
   const p = spawn(process.execPath, [path.join(REPO, "native-host", "host.js")], {
-    env: { ...process.env, PERISCOPE_PIPE: pipe, PERISCOPE_STATE_DIR: stateDir, PERISCOPE_CHAT: "bob", PERISCOPE_CHAT_BIN: path.join(REPO, "tests", "e2e", "fixtures", process.platform === "win32" ? "bob.cmd" : "bob") },
+    env: { ...env, PERISCOPE_PIPE: pipe, PERISCOPE_STATE_DIR: stateDir, PERISCOPE_CHAT: "bob", PERISCOPE_CHAT_BIN: path.join(REPO, "tests", "e2e", "fixtures", process.platform === "win32" ? "bob.cmd" : "bob") },
     stdio: ["pipe", "pipe", "pipe"],
   });
   let buf = Buffer.alloc(0);
@@ -158,4 +158,25 @@ test("warmup checks the CLI with --version, without a model call", async () => {
     assert.equal(m.type, "warmup_done");
     assert.match(m.version, /mock/);
   } finally { host.p.kill(); }
+});
+
+// Chrome starts the helper without the user's shell environment; a key set only
+// in the shell profile must still reach the chat CLI.
+test("the chat CLI gets keys from the login shell profile", { skip: process.platform === "win32" || !fs.existsSync("/bin/bash") }, async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "periscope-home-"));
+  fs.writeFileSync(path.join(home, ".bash_profile"), "export BOB_API_KEY=from-profile\n");
+  const env = { ...process.env, HOME: home, SHELL: "/bin/bash" };
+  delete env.BOB_API_KEY;
+  delete env.PERISCOPE_SHELL_ENV;
+  const host = startHost(pipeName("env"), tmpState(), env);
+  try {
+    const chunks = [];
+    const done = host.next((m) => m.id === 8 && (m.type === "done" || m.type === "error"), 20000);
+    const collector = (async () => { for (;;) { const m = await host.next((x) => x.id === 8 && x.type === "chunk", 20000).catch(() => null); if (!m) break; chunks.push(m.text); } })();
+    host.send({ id: 8, type: "chat", prompt: "MOCK_ENV:BOB_API_KEY" });
+    assert.equal((await done).type, "done");
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(chunks.join(""), "BOB_API_KEY=from-profile");
+    void collector;
+  } finally { host.p.kill(); fs.rmSync(home, { recursive: true, force: true }); }
 });

@@ -8,6 +8,7 @@
 //   - Act-mode prompts ("Your JSON:"): the Nth entry of the JSON array in
 //     $PERISCOPE_MOCK_PLAN for step N. "@Label" becomes the ref of the element
 //     whose outline line contains "Label".
+//   - "MOCK_ENV:NAME": the value of environment variable NAME, as the CLI sees it.
 //   - Anything else: the Markdown in $PERISCOPE_MOCK_ANSWER, or a short default.
 import fs from "node:fs";
 
@@ -36,6 +37,9 @@ process.stdin.on("end", async () => {
       return ref ? `"${ref}"` : m;
     });
     await new Promise((r) => setTimeout(r, 400));
+  } else if (/MOCK_ENV:(\w+)/.test(prompt)) {
+    const name = prompt.match(/MOCK_ENV:(\w+)/)[1];
+    reply = `${name}=${process.env[name] ?? "(unset)"}`;
   } else if (process.env.PERISCOPE_MOCK_ANSWER) {
     reply = fs.readFileSync(process.env.PERISCOPE_MOCK_ANSWER, "utf8");
   } else {

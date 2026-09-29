@@ -97,6 +97,9 @@ export async function launchChrome({ port = 9333, env = {}, headless = false } =
     "--enable-unsafe-extension-debugging",
     "--no-first-run", "--no-default-browser-check", "--disable-search-engine-choice-screen",
     "--window-size=1440,960",
+    // Keep rendering when another window covers this one (the same flags Puppeteer
+    // uses), so results do not depend on what else is on screen.
+    "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling",
     ...(headless ? ["--headless=new"] : []),
     "about:blank",
   ];

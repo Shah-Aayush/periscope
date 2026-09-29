@@ -340,6 +340,16 @@ async function doctor() {
   if (chat?.path) {
     const r = await new Promise((res) => chatLib.checkChat(chat, res));
     r.ok ? ok(`${chat.backend.label} ${r.version} at ${chat.path}`) : warn(`${chat.backend.label} at ${chat.path} did not run: ${r.error}`);
+    // Chrome starts the helper outside any terminal, so a key exported only in
+    // this terminal is not enough; check what a fresh login shell provides.
+    for (const key of chat.backend.requiredEnv ?? []) {
+      const clean = { ...process.env };
+      delete clean[key];
+      const found = IS_WIN ? process.env[key] : (await chatLib.loadShellEnv(clean))[key];
+      found
+        ? ok(`${key} is set${IS_WIN ? "" : " in your login shell"}`)
+        : warn(`${key} is not set${IS_WIN ? " as a user environment variable" : " in your shell profile"}, so ${chat.backend.label} cannot answer in the side panel. ${IS_WIN ? `Run: setx ${key} <value>` : `Add \`export ${key}=...\` to ~/.zshrc (or your shell's profile)`}, then restart Chrome.`);
+    }
   } else warn(`No chat CLI found for the side panel. ${chat?.backend?.install ?? ""}`.trim());
 
   step("Native helper registration");

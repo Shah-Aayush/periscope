@@ -38,6 +38,7 @@ Chrome could not find `dev.periscope.host`. Run `node scripts/setup.mjs`, then c
   { "chat": { "id": "claude", "path": "/full/path/to/claude" } }
   ```
 - "needs you to sign in" means the CLI exited with an authentication error. Run it once in a terminal.
+- Chrome starts the helper outside any terminal. Periscope loads your login shell's environment for the CLI (like VS Code does), so an API key the CLI needs must be exported in your shell profile (for example `~/.zshrc`), not only in one terminal. On Windows, set it as a user environment variable (`setx NAME value`) and restart Chrome. `--doctor` checks this.
 - On Windows, a CLI installed only as a `.cmd` script cannot take a prompt on the command line safely (Claude Code does); install its native `.exe`.
 
 ## Clicks land in the wrong place or fail with "covered by"
@@ -58,7 +59,7 @@ The click returns straight away and says a dialog is open. Call `browser_handle_
 
 ## Chrome shows "Periscope started debugging this browser"
 
-That is Chrome's own notice while an extension uses `chrome.debugger`, which Periscope needs for real clicks and key presses. Clicking **Cancel** detaches it; Periscope re-attaches on the next action.
+That is Chrome's own notice while an extension uses `chrome.debugger`, which Periscope needs for real clicks and key presses. Clicking **Cancel** pauses Periscope: agent actions are refused until you click **Resume** on the page banner or in the panel.
 
 ## Remove everything
 

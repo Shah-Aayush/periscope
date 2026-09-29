@@ -94,15 +94,74 @@ function workDir() {
   return dir;
 }
 
+// Chrome starts the helper with a bare environment (on macOS, launchd's), so
+// what the user sets in their shell profile, such as an API key the CLI needs
+// or PATH additions, is missing. Read it the way VS Code does for apps opened
+// from the Dock: run the user's login shell once, interactively, and have it
+// print its environment between two markers.
+const SHELL_ENV_TIMEOUT_MS = 10000;
+const SHELL_ENV_SKIP = ["PWD", "OLDPWD", "SHLVL", "_", "PERISCOPE_SHELL_ENV"];
+let shellEnvPromise = null;
+let shellEnvValue = {};
+
+function parseShellEnv(stdout, mark) {
+  const start = stdout.indexOf(mark);
+  const end = stdout.lastIndexOf(mark);
+  if (start < 0 || end <= start) return {};
+  try {
+    const env = JSON.parse(stdout.slice(start + mark.length, end));
+    for (const k of SHELL_ENV_SKIP) delete env[k];
+    return env;
+  } catch { return {}; }
+}
+
+const shQuote = (s) => `'${String(s).split("'").join(`'"'"'`)}'`;
+
+/** The login shell's environment, starting it from baseEnv. {} if the shell fails. */
+function loadShellEnv(baseEnv = process.env) {
+  return new Promise((resolve) => {
+    const shell = baseEnv.SHELL || (process.platform === "darwin" ? "/bin/zsh" : "/bin/sh");
+    const mark = `__periscope_env_${process.pid}_${Date.now()}__`;
+    const script = `process.stdout.write(${JSON.stringify(mark)} + JSON.stringify(process.env) + ${JSON.stringify(mark)})`;
+    let out = "";
+    let child = null;
+    let timer = null;
+    let done = false;
+    const finish = () => { if (done) return; done = true; clearTimeout(timer); resolve(parseShellEnv(out, mark)); };
+    try {
+      child = spawn(shell, ["-i", "-l", "-c", `${shQuote(process.execPath)} -e ${shQuote(script)}`], {
+        stdio: ["ignore", "pipe", "ignore"], cwd: os.homedir(), detached: true,
+        env: { ...baseEnv, PERISCOPE_SHELL_ENV: "0" },
+      });
+    } catch { finish(); return; }
+    // A profile that waits for input (an update prompt, say) must not hold up chat.
+    timer = setTimeout(() => { try { process.kill(-child.pid, "SIGKILL"); } catch {} finish(); }, SHELL_ENV_TIMEOUT_MS);
+    child.stdout.on("data", (d) => { out += d; });
+    child.on("close", finish);
+    child.on("error", finish);
+  });
+}
+
+/** The login shell's environment for the chat CLI ({} on Windows). Cached. */
+function shellEnvReady() {
+  if (process.platform === "win32" || process.env.PERISCOPE_SHELL_ENV === "0") return Promise.resolve({});
+  shellEnvPromise ??= loadShellEnv().then((env) => { shellEnvValue = env; return env; });
+  return shellEnvPromise;
+}
+
+/** Read the profile again next time, for example after the user added a missing key. */
+function forgetShellEnv() { shellEnvPromise = null; }
+
 function childEnv(binPath) {
   const home = os.homedir();
+  const base = { ...process.env, ...shellEnvValue };
   const extra = process.platform === "win32" ? [] : ["/opt/homebrew/bin", "/usr/local/bin", path.join(home, ".local", "bin"), "/usr/bin", "/bin"];
   return {
-    ...process.env,
-    HOME: process.env.HOME || home,
+    ...base,
+    HOME: base.HOME || home,
     // The CLI's own folder first: an npm-installed CLI (#!/usr/bin/env node)
     // then runs on the Node it was installed with, e.g. an nvm version.
-    PATH: [binPath ? path.dirname(binPath) : null, path.dirname(process.execPath), ...extra, process.env.PATH || ""].filter(Boolean).join(path.delimiter),
+    PATH: [binPath ? path.dirname(binPath) : null, path.dirname(process.execPath), ...extra, base.PATH || ""].filter(Boolean).join(path.delimiter),
     FORCE_COLOR: "0", NO_COLOR: "1", TERM: "dumb",
   };
 }
@@ -198,9 +257,11 @@ function runChat(chat, prompt, handlers) {
     parser.end?.();
     if (child.aborted) return;
     const signIn = backend.authHelp ?? `${backend.label} needs you to sign in. ${backend.install}`;
-    if (failed) { handlers.onError(backend.authError?.test(failed) ? signIn : `${backend.label}: ${failed}`); return; }
+    const authFailed = Boolean(backend.authError?.test(failed ?? "") || (code !== 0 && !gotText && backend.authError?.test(stderr)));
+    if (authFailed) forgetShellEnv();
+    if (failed) { handlers.onError(authFailed ? signIn : `${backend.label}: ${failed}`); return; }
     if (code !== 0 && !gotText) {
-      handlers.onError(backend.authError?.test(stderr)
+      handlers.onError(authFailed
         ? signIn
         : `${backend.label} exited with code ${code}. ${stderr.replace(ANSI, "").trim().slice(0, 300)}`);
       return;
@@ -243,4 +304,4 @@ function describeChat(chat) {
   return { id: chat.backend.id, label: chat.backend.label, install: chat.backend.install, path: chat.path, model: chat.model ?? null };
 }
 
-module.exports = { loadBackends, resolveChat, runChat, checkChat, describeChat, locate, versionAtLeast, BRAND };
+module.exports = { loadBackends, resolveChat, runChat, checkChat, describeChat, locate, versionAtLeast, shellEnvReady, loadShellEnv, parseShellEnv, BRAND };

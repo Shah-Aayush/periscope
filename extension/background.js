@@ -143,6 +143,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return false;
 });
 
+// Cancel on Chrome's "started debugging this browser" bar means stop: pause
+// instead of quietly attaching again on the next tool call. Resume works as usual.
+chrome.debugger.onDetach.addListener((_source, reason) => {
+  if (reason !== "canceled_by_user" || tools.isPaused()) return;
+  tools.setPaused(true).then(() => broadcast({ type: "paused", paused: true }));
+});
+
 // ── Context menus ────────────────────────────────────────────────────────────
 
 chrome.runtime.onInstalled.addListener(async () => {
