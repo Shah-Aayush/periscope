@@ -8,6 +8,7 @@
 - A timed-out shell profile load is retried on the next question instead of being kept for the helper's lifetime; the limit is now 20 seconds.
 - Setup and uninstall restart a helper that is already running, so Chrome picks up the new version without a browser restart.
 - `browser_resize` waits at most 3 seconds for the page to re-lay out.
+- The side panel treated a running answer as busy for every tab: another tab showed Stop and could not send, and its Stop cancelled the first tab's run. Each tab now has its own run and its own Stop, and a question keeps the page it was asked about even if you switch tabs while it is read.
 
 ## 5.0.0
 

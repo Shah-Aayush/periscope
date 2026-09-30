@@ -9,6 +9,7 @@
 //     $PERISCOPE_MOCK_PLAN for step N. "@Label" becomes the ref of the element
 //     whose outline line contains "Label".
 //   - "MOCK_ENV:NAME": the value of environment variable NAME, as the CLI sees it.
+//   - "MOCK_SLOW:ms" anywhere in the prompt: wait that long before answering.
 //   - Anything else: the Markdown in $PERISCOPE_MOCK_ANSWER, or a short default.
 import fs from "node:fs";
 
@@ -45,6 +46,8 @@ process.stdin.on("end", async () => {
   } else {
     reply = prompt.match(/MOCK_REPLY:(.*)/)?.[1]?.trim() ?? `Mock Bob here. I read ${prompt.length} characters of context.`;
   }
+  const slow = Number(prompt.match(/MOCK_SLOW:(\d+)/)?.[1] ?? 0);
+  if (slow) await new Promise((r) => setTimeout(r, slow));
   out({ type: "message", role: "assistant", content: "<thinking>planning the answer</thinking>", delta: true });
   for (const piece of reply.match(/[\s\S]{1,12}/g) ?? []) {
     out({ type: "message", role: "assistant", content: piece, delta: true });

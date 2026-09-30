@@ -30,8 +30,9 @@ const state = {
   windowId: null,
   view: "chat",
   mode: "ask",
-  threads: new Map(), // tabId -> { tabId, messages: [{ role, text, steps? }], el }
-  busy: null, // { abort: AbortController }
+  // tabId -> { tabId, messages: [{ role, text, steps? }], el, busy: AbortController?, confirm: resolver? }
+  // A run belongs to its tab: other tabs stay free, and Stop only stops this tab's run.
+  threads: new Map(),
   logs: { tabId: null, console: [], network: [] },
   consoleFilter: "all",
   networkFilter: "all",
@@ -233,6 +234,7 @@ function threadOf(node) { return state.threads.get(Number(node.closest(".thread"
 
 function showThread(th) {
   for (const t of state.threads.values()) t.el.hidden = t !== th;
+  renderComposer();
   renderWelcomeIfEmpty(th);
   scrollDown();
 }
@@ -240,6 +242,7 @@ function showThread(th) {
 function dropThread(tabId) {
   const th = state.threads.get(tabId);
   if (!th) return;
+  th.busy?.abort(); // the tab closed
   th.el.remove();
   state.threads.delete(tabId);
   persist();
@@ -255,7 +258,7 @@ function renderStatus() {
   if (!state.native.connected && state.native.error) { s = "error"; t = "Setup needed"; }
   else if (state.paused) { s = "warn"; t = "Paused"; }
   else if (state.native.connected && runningActivity().some((e) => e.source === "ide")) { s = "busy"; t = `${cap(state.profile.agentShort)} working`; }
-  else if (state.busy) { s = "busy"; t = "Working"; }
+  else if ([...state.threads.values()].some((th) => th.busy)) { s = "busy"; t = "Working"; }
   else if (state.native.connected && state.chat.checked && !state.chat.ok) { s = "warn"; t = "Chat unavailable"; }
   else if (state.native.connected) { s = "ok"; t = "Ready"; }
   el.dataset.state = s;
@@ -347,7 +350,7 @@ $("#messages").addEventListener("click", async (e) => {
     return;
   }
   const confirmBtn = e.target.closest("[data-confirm]");
-  if (confirmBtn) { confirmResolver?.(confirmBtn.dataset.confirm === "yes"); confirmResolver = null; confirmBtn.closest(".confirm").remove(); }
+  if (confirmBtn) { const th = threadOf(confirmBtn); th.confirm?.(confirmBtn.dataset.confirm === "yes"); th.confirm = null; confirmBtn.closest(".confirm").remove(); }
 });
 
 function flash(btn, text) { const old = btn.textContent; btn.textContent = text; setTimeout(() => { btn.textContent = old; }, 1200); }
@@ -376,15 +379,20 @@ function addMessage(m, th = cur()) {
 
 function scrollDown() { const m = $("#messages"); m.scrollTop = m.scrollHeight; }
 
-function setBusy(controller, th = null) {
-  state.busy = controller;
-  state.busyThread = controller ? th : null;
-  $("#send").hidden = !!controller;
-  $("#stop").hidden = !controller;
+function setBusy(th, controller) {
+  th.busy = controller;
+  renderComposer();
   renderStatus();
 }
 
-$("#stop").addEventListener("click", () => state.busy?.abort());
+// Send or Stop, for the conversation on screen.
+function renderComposer() {
+  const busy = !!cur().busy;
+  $("#send").hidden = busy;
+  $("#stop").hidden = !busy;
+}
+
+$("#stop").addEventListener("click", () => cur().busy?.abort());
 
 // Conversations survive closing and reopening the panel (session storage).
 function persist() {
@@ -432,7 +440,7 @@ function autosize() {
 
 $("#new-chat").addEventListener("click", () => {
   const th = cur();
-  if (state.busy && state.busyThread === th) state.busy.abort();
+  th.busy?.abort();
   th.messages = [];
   th.el.innerHTML = "";
   persist();
@@ -442,7 +450,7 @@ $("#new-chat").addEventListener("click", () => {
 
 async function submit(text, opts = {}) {
   text = String(text ?? "").trim();
-  if (!text || state.busy) return;
+  if (!text || cur().busy) return;
   input.value = ""; autosize();
   showView("chat");
   addMessage({ role: "user", text });
@@ -452,19 +460,21 @@ async function submit(text, opts = {}) {
 
 const textOf = (r) => (r?.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
 
-async function pageContext({ audit = false } = {}) {
-  const tabId = state.tab?.id;
+// tab and logs are captured when the question is asked, so switching tabs
+// while the page is read does not mix in another page.
+async function pageContext(tab, logs, { audit = false } = {}) {
+  const tabId = tab?.id;
   if (tabId == null) return "No page is open.";
   const parts = [];
   const page = await callTool("browser_get_text", { tabId, maxChars: 15000 });
-  parts.push(page.isError ? `PAGE: ${state.tab.title} ${state.tab.url}\n(Could not read the page: ${textOf(page)})` : `PAGE CONTENT (Markdown):\n${textOf(page)}`);
+  parts.push(page.isError ? `PAGE: ${tab.title} ${tab.url}\n(Could not read the page: ${textOf(page)})` : `PAGE CONTENT (Markdown):\n${textOf(page)}`);
   if (audit) {
     const a = await callTool("browser_audit", { tabId });
     if (!a.isError) parts.push(`PAGE AUDIT (measured in the live page):\n${textOf(a)}`);
   } else {
-    const errs = state.logs.console.filter((e) => e.level === "error").slice(-8);
+    const errs = logs.console.filter((e) => e.level === "error").slice(-8);
     if (errs.length) parts.push(`CONSOLE ERRORS ON THIS PAGE:\n${errs.map((e) => `- ${e.text.split("\n")[0].slice(0, 300)}`).join("\n")}`);
-    const failed = state.logs.network.filter((e) => e.error || e.status >= 400).slice(-8);
+    const failed = logs.network.filter((e) => e.error || e.status >= 400).slice(-8);
     if (failed.length) parts.push(`FAILED REQUESTS:\n${failed.map((e) => `- ${e.error ?? e.status} ${e.method} ${e.url.slice(0, 200)}`).join("\n")}`);
   }
   return parts.join("\n\n");
@@ -477,14 +487,16 @@ function conversationSoFar(th) {
 
 async function runAsk(text, { audit = false, extraContext = "" } = {}) {
   const th = cur(); // the answer stays in this tab's conversation
+  const tab = state.tab;
+  const logs = state.logs.tabId === tab?.id ? state.logs : { console: [], network: [] };
   const controller = new AbortController();
-  setBusy(controller, th);
+  setBusy(th, controller);
   const m = { role: "assistant", text: "" };
   const el = addMessage(m, th);
   const body = el.querySelector(".body");
   body.innerHTML = `<span class="thinking"><span class="loader"></span><span>Reading the page</span></span>`;
   try {
-    const ctx = await pageContext({ audit });
+    const ctx = await pageContext(tab, logs, { audit });
     if (controller.signal.aborted) throw new DOMException("Stopped", "AbortError");
     body.querySelector(".thinking span:last-child").textContent = `${state.profile.assistant} is thinking`;
     const history = conversationSoFar(th);
@@ -492,7 +504,7 @@ async function runAsk(text, { audit = false, extraContext = "" } = {}) {
       `You are ${state.profile.assistant === "Periscope" ? "an AI assistant" : state.profile.assistant}, helping the user in the Periscope side panel of their Chrome browser.`,
       "Answer from the page context below. Be concise and direct, use Markdown, and quote the page when it helps.",
       "If the answer is not on the page, say so and answer from general knowledge if you can.",
-      `The page is "${state.tab?.title ?? ""}" at ${state.tab?.url ?? ""}.`,
+      `The page is "${tab?.title ?? ""}" at ${tab?.url ?? ""}.`,
       "",
       ctx,
       extraContext ? `\n${extraContext}` : "",
@@ -515,18 +527,16 @@ async function runAsk(text, { audit = false, extraContext = "" } = {}) {
     if (err.name === "AbortError") { body.innerHTML = renderMarkdown(`${m.text}\n\n_Stopped._`); }
     else { el.classList.add("error-msg"); body.innerHTML = `${renderMarkdown(err.message)}<button type="button" class="btn-ghost sm" data-retry>Try again</button>`; m.text = `Error: ${err.message}`; }
   } finally {
-    setBusy(null);
+    setBusy(th, null);
     persist();
     scrollDown();
   }
 }
 
-let confirmResolver = null;
-
 async function runAct(task) {
   const th = cur();
   const controller = new AbortController();
-  setBusy(controller, th);
+  setBusy(th, controller);
   const m = { role: "assistant", text: "", steps: [] };
   const el = addMessage(m, th);
   const body = el.querySelector(".body");
@@ -554,7 +564,7 @@ async function runAct(task) {
       callTool: toolFor,
       askChat: (prompt, signal) => askChat(prompt, { signal }),
       confirm: (s) => new Promise((resolve) => {
-        confirmResolver = resolve;
+        th.confirm = resolve;
         render(`<div class="confirm"><p>${esc(state.profile.assistant)} wants to <strong>${esc(describeAction(s.tool, s.args))}</strong>.${s.thought ? ` ${esc(s.thought)}` : ""}</p><div class="row-actions"><button type="button" class="btn-primary sm" data-confirm="yes">Allow</button><button type="button" class="btn-secondary sm" data-confirm="no">Stop</button></div></div>`);
       }),
       onEvent: (e) => {
@@ -576,8 +586,8 @@ async function runAct(task) {
     m.text = err.name === "AbortError" ? "_Stopped._" : `**Could not finish:** ${err.message}`;
     render();
   } finally {
-    confirmResolver?.(false); confirmResolver = null;
-    setBusy(null);
+    th.confirm?.(false); th.confirm = null;
+    setBusy(th, null);
     persist();
   }
 }
@@ -751,7 +761,7 @@ async function askAboutRequest(requestId) {
 }
 
 function submitAsk(text, extraContext = "") {
-  if (state.busy) return;
+  if (cur().busy) return;
   setMode("ask");
   showView("chat");
   addMessage({ role: "user", text });

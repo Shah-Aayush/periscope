@@ -118,6 +118,25 @@ try {
     await swEval(`await chrome.tabs.remove(${other}); return 1;`);
   });
 
+  // A run belongs to its tab: another tab stays usable, and its Stop does not
+  // stop this tab's run.
+  if (!REAL) await check("a running answer does not block or stop other tabs", async () => {
+    const stopShown = `!!document.querySelector("#stop:not([hidden])")`;
+    await pv(`const i = document.querySelector("#input"); i.value = "MOCK_SLOW:5000 Summarize this page"; document.querySelector("#send").click()`);
+    await waitFor(stopShown, 5000);
+    const other = await swEval(`const t = await chrome.tabs.create({ windowId: ${winId}, url: "http://127.0.0.1:8765/onboarding-form/", active: true }); return t.id;`);
+    await waitFor(`document.querySelector("#context-title").textContent.length && !document.querySelector("#context-title").textContent.includes("Acme")`, 10000);
+    expect(!(await pv(`return ${stopShown}`)), "the other tab shows Stop for a run that is not its own");
+    await pv(`document.querySelector("#stop").click()`); // Stop on the other tab
+    await swEval(`const [t] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/playground/*" }); await chrome.tabs.update(t.id, { active: true }); return 1;`);
+    await waitFor(`document.querySelector("#context-title").textContent.includes("Acme")`, 5000);
+    expect(await pv(`return ${stopShown}`), "the playground run should still be running");
+    await waitFor(`!(${stopShown})`, 15000);
+    const last = await pv(`const b = [...document.querySelectorAll(".thread:not([hidden]) .msg.assistant .body")].pop(); return b ? b.innerText : ""`);
+    expect(last.length > 20 && !last.includes("Stopped"), `the playground answer was cut off: ${last.slice(0, 200)}`);
+    await swEval(`await chrome.tabs.remove(${other}); return 1;`);
+  });
+
   await check("Console tab shows the page's error with a badge", async () => {
     await pv(`document.querySelector("#tab-console").click()`);
     await sleep(300);
