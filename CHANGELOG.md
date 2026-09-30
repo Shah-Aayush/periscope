@@ -1,15 +1,27 @@
 # Changelog
 
-## Unreleased
+## 5.2.0
 
-- Chat CLIs that need an API key from the shell profile (for example Bob Shell's `BOB_API_KEY`) now get it: Periscope loads the login shell's environment, since Chrome starts the helper outside any terminal. `--doctor` checks keys a CLI declares it needs.
-- Clicking **Cancel** on Chrome's "started debugging this browser" bar now pauses Periscope until you click Resume.
-- While a JavaScript alert, confirm or prompt is open, tools say so at once instead of each waiting 20 seconds.
-- A timed-out shell profile load is retried on the next question instead of being kept for the helper's lifetime; the limit is now 20 seconds.
-- Setup and uninstall restart a helper that is already running, so Chrome picks up the new version without a browser restart.
-- `browser_resize` waits at most 3 seconds for the page to re-lay out.
-- The side panel treated a running answer as busy for every tab: another tab showed Stop and could not send, and its Stop cancelled the first tab's run. Each tab now has its own run and its own Stop, and a question keeps the page it was asked about even if you switch tabs while it is read.
-- Message queuing and steering in the side panel. While a task runs, Enter in Act steers it: the message shows as a step and the agent reads it before its next decision (a decision made before it arrived is not acted on). Otherwise, and with Alt+Enter, messages wait in the tab's queue and run in order; each can be sent now or removed. Stop leaves the queue waiting.
+- **Keep typing while the agent works.** In Act, a new message steers the running task: it shows as a step and the agent reads it before its next move. Otherwise it waits in a queue above the input and runs next. Each queued message can be sent now or removed.
+- **Tabs no longer get in each other's way.** Each tab has its own conversation, its own run and its own Stop. Work on one tab does not block or stop another.
+
+## 5.1.1
+
+- **Chat CLIs get their API keys.** Periscope reads your login shell's environment (for example `~/.zshrc`), because Chrome starts it outside any terminal. `--doctor` checks keys a CLI needs.
+- **Cancel means stop.** Clicking Cancel on Chrome's "started debugging this browser" bar pauses Periscope until you click Resume.
+- **Clear answers behind dialogs.** While a page shows an alert or confirm, tools say so at once instead of waiting 20 seconds each.
+- **Updates apply right away.** Running setup again restarts the helper, so there is no need to restart Chrome.
+- `browser_resize` takes at most 3 seconds.
+
+## 5.1.0
+
+- Bob Shell 2 support (2.0 or later). For every chat CLI, setup uses the one on your PATH and skips copies that are too old.
+- A click that opens a confirm dialog returns at once instead of hanging.
+- Works when Chrome is behind other windows or minimized; screenshots work even while minimized.
+- Switching the working tab no longer pulls Chrome to the front.
+- The hand-off card appears straight away.
+- The side panel keeps one conversation per tab.
+- Slow or failed tool calls are written to `~/.periscope/host.log`.
 
 ## 5.0.0
 

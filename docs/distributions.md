@@ -37,3 +37,15 @@ node scripts/flavor.mjs import <name> --from ../my-periscope # bring core fixes 
    in the output repo, `import` them back first.
 4. Each repo keeps its own history. Test the output (`cd tests && npm test &&
    npm run e2e`) before you commit it.
+
+## Releases
+
+`scripts/release.mjs` releases any repo built from this one, flavors included, since it reads the product name from the manifest and the notes from that repo's `CHANGELOG.md`:
+
+```bash
+node scripts/release.mjs pack 1.2.3 [--ref <commit>]      # zip + SHA256SUMS into dist/
+node scripts/release.mjs notes 1.2.3                      # print the release notes
+node scripts/release.mjs publish 1.2.3 --latest           # tag, push the tag, create the release
+```
+
+`--ref` releases an older commit; the version is stamped into the manifest, helper and MCP server inside the zip, so the files users get always report the release version. The tag is dated like the commit. `--exclude <path>` leaves more out of the zip, and `--title` overrides the release title.

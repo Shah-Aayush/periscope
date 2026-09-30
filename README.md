@@ -2,6 +2,8 @@
 
 **Give any AI agent eyes and hands in your own Chrome.**
 
+**[Download the latest release](https://github.com/Shah-Aayush/periscope/releases/latest)** · [Install in 2 minutes](#install-about-2-minutes) · [What's new](CHANGELOG.md)
+
 Periscope connects your AI tools to the browser you already use, with your tabs and your logins. It has two halves. An MCP server lets any MCP client (Claude Code, Cursor, VS Code, Claude Desktop, Windsurf, Gemini CLI, IBM Bob IDE and others) open pages, click, type, read the console and check network calls in your real browser. A side panel in Chrome lets you chat about any page and have it act for you, answered by whichever AI CLI you already have installed.
 
 ![Periscope filling in a form while the side panel shows each step](docs/images/hero.png)
@@ -51,23 +53,22 @@ Plenty of MCP servers can drive a browser. Periscope is built for working *with*
 
 ---
 
-## Set it up (about 2 minutes)
+## Install (about 2 minutes)
 
-You need:
+You need **Chrome** (or Edge, Brave, Chromium) and **Node.js 18+**. For the side panel chat you also need one supported AI CLI (see [Works with](#works-with)). Control from MCP clients works without one.
 
-- **Google Chrome**, or Edge, Brave or Chromium.
-- **Node.js 18+**.
-- Optionally, one supported AI CLI for the side panel chat (see [Works with](#works-with)). Control from MCP clients works without one.
+1. **Download** `periscope-<version>.zip` from the [latest release](https://github.com/Shah-Aayush/periscope/releases/latest) and unzip it into a folder you will keep, for example `~/periscope`.
+2. **Run setup** in that folder:
+   ```bash
+   cd ~/periscope && node scripts/setup.mjs
+   ```
+   It connects Chrome to your tools, adds Periscope to every MCP client it finds, and picks a chat CLI for the side panel.
+3. **Load the extension**: open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and pick the `extension` folder.
+4. **Use it**: click the Periscope icon (or press **Alt+Shift+B**) for the side panel. In your MCP client, refresh MCP servers; `periscope` shows as connected.
 
-**1. Get the code and run setup**
+**Update to a new version:** unzip the new release over the same folder, run `node scripts/setup.mjs` again, and click the reload button on Periscope in `chrome://extensions`. Your settings stay.
 
-```bash
-git clone https://github.com/Shah-Aayush/periscope.git periscope
-cd periscope
-node scripts/setup.mjs
-```
-
-This registers the small helper that links Chrome to your tools. It adds Periscope to every MCP client it finds installed, and picks a chat CLI for the side panel. It is safe to run again.
+**Something wrong?** `node scripts/setup.mjs --doctor` checks every part and says which one is broken. **Remove it:** `node scripts/setup.mjs --uninstall`.
 
 To choose for yourself:
 
@@ -77,22 +78,7 @@ node scripts/setup.mjs --chat ollama:llama3.2         # fully local, with a mode
 node scripts/setup.mjs --clients claude-code,cursor   # only register these MCP clients
 ```
 
-**2. Load the extension**
-
-Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and choose the `extension` folder. The ID will be `moponlfnlnpeahkjklghchondaclhepo` on every machine.
-
-**3. Use it**
-
-- In Chrome: click the Periscope icon in the toolbar to open the side panel.
-- In your MCP client: reload or refresh its MCP servers. `periscope` should show as connected with its tools listed.
-
-Something not working? Run:
-
-```bash
-node scripts/setup.mjs --doctor
-```
-
-It checks every link in the chain (helper, browser registration, MCP client configs, the live connection, the chat CLI) and tells you which one is broken. To remove everything: `node scripts/setup.mjs --uninstall`.
+Prefer git? `git clone https://github.com/Shah-Aayush/periscope.git` instead of step 1, and `git pull` to update.
 
 ---
 
@@ -236,11 +222,13 @@ No build step: the extension is plain JavaScript you load unpacked.
 ```bash
 cd tests && npm install
 npm test              # unit tests: MCP protocol, helper relay, redaction, agent parsing
-npm run e2e           # real Chrome + helper + MCP client, 28 checks
+npm run e2e           # real Chrome + helper + MCP client, 31 checks
 npm run e2e:panel     # drives the side panel UI and saves screenshots
 ```
 
 The end-to-end suites use a throwaway Chrome profile and a mock chat CLI, so they never touch your normal browser. `test-pages/playground` is the page they run against. Repo layout and conventions for contributors, human or AI, are in [AGENTS.md](AGENTS.md).
+
+**Releases.** Write the version's section in `CHANGELOG.md` (`## 1.2.3`, plain words), set the same version in `extension/manifest.json`, `native-host/host.js` and `mcp-server/index.js`, commit, then run `node scripts/release.mjs publish 1.2.3 --latest`. It packs the committed tree into a zip (no tests or screenshots), writes `SHA256SUMS`, tags the commit and creates the GitHub release with install and upgrade steps. `node scripts/release.mjs notes 1.2.3` previews the notes.
 
 ---
 
