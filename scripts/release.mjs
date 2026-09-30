@@ -12,7 +12,8 @@
  * older commit can be released under the version it became.
  * Notes come from the "## <version>" section of CHANGELOG.md at HEAD, plus
  * install and upgrade steps. publish tags the ref (dated like the commit),
- * pushes the tag and creates the release with gh. See docs/distributions.md.
+ * pushes the tag and creates the release with gh. If a step fails (a server
+ * error, say), run publish again: it picks up where it stopped. See docs/distributions.md.
  */
 
 import fs from "node:fs";
@@ -127,9 +128,22 @@ function remote() {
   return { host: m[1], repo: `${m[1]}/${m[2]}/${m[3]}` };
 }
 
+// gh with retries: a server hiccup (HTTP 5xx) should not leave half a release.
+function gh(host, a, { tries = 4, allowFail = false } = {}) {
+  let r;
+  for (let i = 1; i <= tries; i++) {
+    r = spawnSync("gh", a, { encoding: "utf8", env: { ...process.env, GH_HOST: host } });
+    if (r.status === 0 || !/\b5\d\d\b|timeout|Something went wrong|EOF/i.test(r.stderr)) break;
+    if (i < tries) { console.log(`  gh ${a.slice(0, 2).join(" ")}: server error, retrying (${i}/${tries - 1})`); spawnSync(process.execPath, ["-e", "setTimeout(() => {}, 3000)"]); }
+  }
+  if (r.status !== 0 && !allowFail) die(`gh ${a.slice(0, 2).join(" ")} failed: ${r.stderr}`);
+  return r.status === 0 ? r.stdout : null;
+}
+
+// Each step checks what already exists, so running publish again after a
+// failure finishes the release instead of starting over.
 function publish(version, ref, extraExcludes, latest, title) {
   const tag = `v${version}`;
-  if (git(["rev-parse", "--verify", "--quiet", `refs/tags/${tag}`], { allowFail: true })) die(`tag ${tag} already exists`);
   if (ref === "HEAD" && git(["status", "--porcelain"]).trim()) die("the working tree has changes; commit them first");
   const { name } = product();
   const text = notes(version, ref); // fails early if the CHANGELOG section is missing
@@ -138,17 +152,26 @@ function publish(version, ref, extraExcludes, latest, title) {
   const notesFile = path.join(dir, "NOTES.md");
   fs.writeFileSync(notesFile, text);
 
-  // Date the tag like the commit it marks, so the history reads right.
-  const when = git(["log", "-1", "--format=%cI", sha]).trim();
-  git(["tag", "-a", tag, sha, "-m", `${name} ${version}`], { env: { GIT_COMMITTER_DATE: when } });
+  const tagged = git(["rev-parse", "--verify", "--quiet", `refs/tags/${tag}^{commit}`], { allowFail: true })?.trim();
+  if (tagged && tagged !== sha) die(`tag ${tag} already exists on another commit (${tagged.slice(0, 7)})`);
+  if (!tagged) {
+    // Date the tag like the commit it marks, so the history reads right.
+    const when = git(["log", "-1", "--format=%cI", sha]).trim();
+    git(["tag", "-a", tag, sha, "-m", `${name} ${version}`], { env: { GIT_COMMITTER_DATE: when } });
+  }
   git(["push", "origin", `refs/tags/${tag}`]);
 
   const { host, repo } = remote();
-  const gh = spawnSync("gh", ["release", "create", tag, zip, sums, "--repo", repo, "--verify-tag",
-    "--title", title ?? `${name} ${version}`, "--notes-file", notesFile, `--latest=${latest ? "true" : "false"}`],
-  { encoding: "utf8", env: { ...process.env, GH_HOST: host } });
-  if (gh.status !== 0) die(`gh release create failed: ${gh.stderr}`);
-  console.log(`released ${tag}: ${gh.stdout.trim()}`);
+  const existing = gh(host, ["release", "view", tag, "--repo", repo, "--json", "isDraft"], { tries: 2, allowFail: true });
+  if (!existing) {
+    gh(host, ["release", "create", tag, "--repo", repo, "--verify-tag", "--draft",
+      "--title", title ?? `${name} ${version}`, "--notes-file", notesFile]);
+  } else if (!JSON.parse(existing).isDraft) {
+    die(`release ${tag} is already published`);
+  }
+  gh(host, ["release", "upload", tag, zip, sums, "--clobber", "--repo", repo]);
+  const url = gh(host, ["release", "edit", tag, "--repo", repo, "--draft=false", `--latest=${latest ? "true" : "false"}`]);
+  console.log(`released ${tag}: ${url.trim()}`);
 }
 
 // ── main ─────────────────────────────────────────────────────────────────────
