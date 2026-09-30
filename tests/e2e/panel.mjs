@@ -184,6 +184,36 @@ try {
     return `${n} entries`;
   });
 
+  // Messages sent while a run is going: Ask waits in the tab's queue and runs
+  // next; in Act they steer the running task.
+  if (!REAL) await check("a message sent while answering is queued and runs next", async () => {
+    const answers = `document.querySelectorAll(".thread:not([hidden]) .msg.assistant").length`;
+    await pv(`document.querySelector("#tab-chat").click(); document.querySelector("#new-chat").click(); document.querySelector('[data-mode="ask"]').click();
+      const i = document.querySelector("#input"); i.value = "MOCK_SLOW:3000 First question"; document.querySelector("#send").click();`);
+    await waitFor(`!!document.querySelector("#stop:not([hidden])")`, 5000);
+    await pv(`const i = document.querySelector("#input"); i.value = "Second question"; i.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));`);
+    await shot("queue");
+    expect(await pv(`return document.querySelectorAll("#queue:not([hidden]) li").length === 1 && document.querySelector("#hint").textContent.includes("queue")`), "the second question should wait in the queue");
+    await waitFor(`${answers} === 2 && !document.querySelector("#stop:not([hidden])") && document.querySelector("#queue").hidden`, 20000);
+    const users = await pv(`return [...document.querySelectorAll(".thread:not([hidden]) .msg.user")].map((m) => m.textContent)`);
+    expect(users.length === 2 && users[1] === "Second question", JSON.stringify(users));
+    const last = await pv(`return [...document.querySelectorAll(".thread:not([hidden]) .msg.assistant .body")].pop().innerText`);
+    expect(last.length > 20 && !last.includes("Stopped"), last.slice(0, 200));
+  });
+
+  if (!REAL) await check("a message sent during Act steers the running task", async () => {
+    await pv(`document.querySelector("#new-chat").click(); document.querySelector('[data-mode="act"]').click();
+      const i = document.querySelector("#input"); i.value = "MOCK_SLOW:1500 Create a ticket for Grace Hopper"; document.querySelector("#send").click();`);
+    await waitFor(`document.querySelectorAll(".step.ok, .step.running").length >= 1`, 15000);
+    expect(await pv(`return document.querySelector("#send").getAttribute("aria-label") === "Steer"`), "Send should turn into Steer while Act runs");
+    await pv(`const i = document.querySelector("#input"); i.value = "MOCK_STEER_DONE never mind, stop here"; document.querySelector("#send").click();`);
+    expect(await pv(`return !!document.querySelector(".step.steer")`), "the steering message should show as a step right away");
+    await waitFor(`!document.querySelector("#stop:not([hidden])")`, 20000);
+    const body = await pv(`return [...document.querySelectorAll(".thread:not([hidden]) .msg.assistant .body")].pop().innerText`);
+    expect(body.includes("Steered") && body.includes("read this"), body.slice(0, 400));
+    expect(await pv(`return document.querySelector("#queue").hidden`), "nothing should be left in the queue");
+  });
+
   await check("Settings drawer shows connection and access", async () => {
     await pv(`document.querySelector("#open-settings").click()`);
     await sleep(300);

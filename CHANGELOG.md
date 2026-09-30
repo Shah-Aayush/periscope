@@ -9,6 +9,7 @@
 - Setup and uninstall restart a helper that is already running, so Chrome picks up the new version without a browser restart.
 - `browser_resize` waits at most 3 seconds for the page to re-lay out.
 - The side panel treated a running answer as busy for every tab: another tab showed Stop and could not send, and its Stop cancelled the first tab's run. Each tab now has its own run and its own Stop, and a question keeps the page it was asked about even if you switch tabs while it is read.
+- Message queuing and steering in the side panel. While a task runs, Enter in Act steers it: the message shows as a step and the agent reads it before its next decision (a decision made before it arrived is not acted on). Otherwise, and with Alt+Enter, messages wait in the tab's queue and run in order; each can be sent now or removed. Stop leaves the queue waiting.
 
 ## 5.0.0
 

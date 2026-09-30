@@ -18,6 +18,7 @@ Periscope connects your AI tools to the browser you already use, with your tabs 
 - **Act**: say what you want done and Periscope does it on the page, step by step, with a visible cursor. "Fill this form with test data", "Create a ticket for the VPN outage", "Find the export button and download the CSV".
 - **Debug**: Periscope records the page's console and network from the moment it loads. Click **Ask** on a failed request and get the root cause.
 - Right-click anything and ask about that element or the selected text.
+- Keep typing while it works: in Act, a new message **steers** the running task (it reads it before its next step); otherwise messages wait in a **queue** and run next. Each tab has its own conversation, queue and Stop.
 
 **From your AI agent (over MCP)**
 

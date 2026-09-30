@@ -44,6 +44,7 @@ Tools (use refs like "e12" from the latest PAGE OUTLINE):
 
 Rules:
 - One action per reply. You will get a fresh outline after it.
+- USER UPDATES, when present, are messages the user sent while you worked. Follow them over the TASK.
 - Only use refs that appear in the latest outline. If what you need is not there, scroll or use browser_find.
 - Never type passwords, card numbers or one-time codes, and never solve CAPTCHAs: use browser_handoff.
 - Before anything irreversible that the task did not clearly ask for (delete, pay, send, publish), use "ask".
@@ -82,15 +83,23 @@ const textOf = (r) => (r?.content ?? []).filter((c) => c.type === "text").map((c
  * @param {(step:object)=>Promise<boolean>} o.confirm  asked before acting tools when confirmation is on
  * @param {boolean} o.confirmActions
  * @param {AbortSignal} o.signal
+ * @param {()=>string[]} [o.takeSteer]  messages the user sent while the task runs (steering)
  */
-export async function runAgent({ task, callTool, askChat, onEvent, confirm, confirmActions, signal, maxSteps = 30 }) {
+export async function runAgent({ task, callTool, askChat, onEvent, confirm, confirmActions, signal, takeSteer = () => [], maxSteps = 30 }) {
   const history = [];
+  const updates = []; // the user's steering messages, oldest first
   let lastResult = "";
   let repeats = 0;
   let lastKey = "";
+  const pullSteer = () => {
+    const fresh = takeSteer().filter((t) => String(t).trim());
+    for (const text of fresh) { updates.push(text); history.push(`The user said: ${text}`); onEvent({ kind: "steer", text }); }
+    return fresh.length > 0;
+  };
 
   for (let step = 1; step <= maxSteps; step++) {
     if (signal.aborted) return { stopped: true };
+    pullSteer();
 
     onEvent({ kind: "observe", step });
     const snap = await callTool("browser_snapshot", { filter: "interactive", maxChars: 12000 });
@@ -100,6 +109,7 @@ export async function runAgent({ task, callTool, askChat, onEvent, confirm, conf
       SYSTEM,
       "",
       `TASK: ${task}`,
+      updates.length ? `USER UPDATES (sent while you worked; they change the task, follow the newest where they conflict):\n${updates.map((u) => `- ${u}`).join("\n")}` : "",
       `STEP: ${step} of ${maxSteps}`,
       history.length ? `DONE SO FAR:\n${history.slice(-12).map((h, i) => `${history.length - Math.min(12, history.length) + i + 1}. ${h}`).join("\n")}` : "DONE SO FAR: nothing yet",
       lastResult ? `LAST RESULT: ${lastResult}` : "",
@@ -122,6 +132,10 @@ export async function runAgent({ task, callTool, askChat, onEvent, confirm, conf
       action = extractJson(raw);
       if (!action) return { error: `The model did not return a valid action. Reply started with: ${String(raw).slice(0, 200)}` };
     }
+
+    // The user steered while the model was deciding: that decision did not
+    // know about it, so decide again instead of acting on it.
+    if (pullSteer()) continue;
 
     if (action.done) { onEvent({ kind: "done", step, thought: action.thought, summary: action.done }); return { done: action.done }; }
     if (action.ask) { onEvent({ kind: "ask", step, thought: action.thought, question: action.ask }); return { ask: action.ask }; }

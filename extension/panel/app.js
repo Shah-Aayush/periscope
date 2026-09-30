@@ -30,8 +30,10 @@ const state = {
   windowId: null,
   view: "chat",
   mode: "ask",
-  // tabId -> { tabId, messages: [{ role, text, steps? }], el, busy: AbortController?, confirm: resolver? }
+  // tabId -> { tabId, messages: [{ role, text, steps? }], el, busy: AbortController?, kind: "ask"|"act"?,
+  //            confirm: resolver?, queue: [{ text, mode, opts }], steer: string[], onSteer: fn? }
   // A run belongs to its tab: other tabs stay free, and Stop only stops this tab's run.
+  // Messages sent while a run is going either steer it (Act) or wait in the tab's queue.
   threads: new Map(),
   logs: { tabId: null, console: [], network: [] },
   consoleFilter: "all",
@@ -222,7 +224,7 @@ function thread(tabId) {
     el.dataset.tab = id;
     el.hidden = true;
     $("#messages").appendChild(el);
-    th = { tabId: id, messages: [], el };
+    th = { tabId: id, messages: [], el, busy: null, kind: null, queue: [], steer: [] };
     state.threads.set(id, th);
   }
   return th;
@@ -359,6 +361,7 @@ function setMode(mode) {
   state.mode = mode;
   for (const b of $$(".switcher [data-mode]")) b.setAttribute("aria-checked", b.dataset.mode === mode);
   $("#input").placeholder = mode === "act" ? `Tell ${state.profile.assistant} what to do on this page` : "Ask about this page";
+  renderComposer();
 }
 $$(".switcher [data-mode]").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
 
@@ -379,20 +382,70 @@ function addMessage(m, th = cur()) {
 
 function scrollDown() { const m = $("#messages"); m.scrollTop = m.scrollHeight; }
 
-function setBusy(th, controller) {
+function setBusy(th, controller, kind = null) {
   th.busy = controller;
-  renderComposer();
+  th.kind = controller ? kind : null;
+  if (th === cur()) renderComposer();
   renderStatus();
 }
 
-// Send or Stop, for the conversation on screen.
+// Send, Steer or Queue, plus Stop and the queue, for the conversation on screen.
 function renderComposer() {
-  const busy = !!cur().busy;
-  $("#send").hidden = busy;
+  const th = cur();
+  const busy = !!th.busy;
+  const steering = busy && th.kind === "act" && state.mode === "act";
+  const label = !busy ? "Send" : steering ? "Steer" : "Queue";
+  $("#send").setAttribute("aria-label", label);
+  $("#send").title = label;
   $("#stop").hidden = !busy;
+  const who = state.profile.assistant;
+  $("#hint").textContent = !busy ? "Enter to send" : steering ? "Enter to steer, Alt+Enter to queue" : "Enter to queue";
+  $("#hint").title = !busy ? "Shift+Enter for a new line"
+    : steering ? `Enter sends it to ${who} now; ${who} reads it before its next step. Alt+Enter keeps it for after this task.`
+    : "It runs when the current answer finishes.";
+  renderQueue(th);
 }
 
+function renderQueue(th = cur()) {
+  if (th !== cur()) return;
+  const ol = $("#queue");
+  ol.hidden = !th.queue.length;
+  ol.innerHTML = th.queue.map((q, i) => `<li><span class="tag ${q.mode === "act" ? "purple" : "blue"}">${q.mode === "act" ? "Act" : "Ask"}</span><span class="q-text" title="${esc(q.text)}">${esc(q.text)}</span><button type="button" class="btn-ghost sm" data-q-now="${i}">Send now</button><button type="button" class="icon-btn sm" data-q-drop="${i}" aria-label="Remove from queue" title="Remove">${icon("close", 16)}</button></li>`).join("");
+}
+
+$("#queue").addEventListener("click", (e) => {
+  const th = cur();
+  const drop = e.target.closest("[data-q-drop]");
+  const now = e.target.closest("[data-q-now]");
+  if (drop) { th.queue.splice(Number(drop.dataset.qDrop), 1); renderQueue(th); return; }
+  if (!now) return;
+  const [item] = th.queue.splice(Number(now.dataset.qNow), 1);
+  if (!item) return;
+  th.queue.unshift(item);
+  renderQueue(th);
+  if (th.busy) { th.skipToQueue = true; th.busy.abort(); } else drain(th);
+});
+
 $("#stop").addEventListener("click", () => cur().busy?.abort());
+
+/** Run the tab's next queued message, if the tab is free. */
+function drain(th) {
+  if (th.busy || !th.queue.length || !state.threads.has(th.tabId)) return;
+  const item = th.queue.shift();
+  renderQueue(th);
+  start(th, item.text, item.mode, item.opts);
+}
+
+function start(th, text, mode, opts = {}) {
+  addMessage({ role: "user", text }, th);
+  return mode === "act" ? runAct(text, th) : runAsk(text, opts, th);
+}
+
+// After a run: carry on with the queue, unless the user pressed Stop.
+function finishRun(th, controller) {
+  setBusy(th, null);
+  if (!controller.signal.aborted || th.skipToQueue) { th.skipToQueue = false; drain(th); }
+}
 
 // Conversations survive closing and reopening the panel (session storage).
 function persist() {
@@ -429,7 +482,7 @@ function stepHtml(s) {
 const input = $("#input");
 input.addEventListener("input", autosize);
 input.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(input.value); }
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(input.value, { queue: e.altKey }); }
 });
 $("#send").addEventListener("click", () => submit(input.value));
 function autosize() {
@@ -440,7 +493,9 @@ function autosize() {
 
 $("#new-chat").addEventListener("click", () => {
   const th = cur();
+  th.queue = [];
   th.busy?.abort();
+  renderQueue(th);
   th.messages = [];
   th.el.innerHTML = "";
   persist();
@@ -448,14 +503,19 @@ $("#new-chat").addEventListener("click", () => {
   showView("chat");
 });
 
-async function submit(text, opts = {}) {
+async function submit(text, { queue = false, ...opts } = {}) {
   text = String(text ?? "").trim();
-  if (!text || cur().busy) return;
+  if (!text) return;
+  const th = cur();
   input.value = ""; autosize();
   showView("chat");
-  addMessage({ role: "user", text });
-  if (state.mode === "act") return runAct(text);
-  return runAsk(text, opts);
+  if (th.busy) {
+    // Steer the running task, or wait for it to finish.
+    if (!queue && th.kind === "act" && state.mode === "act" && th.onSteer) th.onSteer(text);
+    else { th.queue.push({ text, mode: state.mode, opts }); renderQueue(th); }
+    return;
+  }
+  return start(th, text, state.mode, opts);
 }
 
 const textOf = (r) => (r?.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
@@ -485,12 +545,12 @@ function conversationSoFar(th) {
   return turns.map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.text.slice(0, 1500)}`).join("\n");
 }
 
-async function runAsk(text, { audit = false, extraContext = "" } = {}) {
-  const th = cur(); // the answer stays in this tab's conversation
-  const tab = state.tab;
-  const logs = state.logs.tabId === tab?.id ? state.logs : { console: [], network: [] };
+async function runAsk(text, { audit = false, extraContext = "" } = {}, th = cur()) {
+  // The answer stays in this tab's conversation, even if the user switches tabs.
   const controller = new AbortController();
-  setBusy(th, controller);
+  setBusy(th, controller, "ask");
+  const tab = th.tabId === state.tab?.id ? state.tab : await chrome.tabs.get(th.tabId).catch(() => null);
+  const logs = state.logs.tabId === tab?.id ? state.logs : { console: [], network: [] };
   const m = { role: "assistant", text: "" };
   const el = addMessage(m, th);
   const body = el.querySelector(".body");
@@ -527,24 +587,44 @@ async function runAsk(text, { audit = false, extraContext = "" } = {}) {
     if (err.name === "AbortError") { body.innerHTML = renderMarkdown(`${m.text}\n\n_Stopped._`); }
     else { el.classList.add("error-msg"); body.innerHTML = `${renderMarkdown(err.message)}<button type="button" class="btn-ghost sm" data-retry>Try again</button>`; m.text = `Error: ${err.message}`; }
   } finally {
-    setBusy(th, null);
+    finishRun(th, controller);
     persist();
     scrollDown();
   }
 }
 
-async function runAct(task) {
-  const th = cur();
+async function runAct(task, th = cur()) {
   const controller = new AbortController();
-  setBusy(th, controller);
+  setBusy(th, controller, "act");
   const m = { role: "assistant", text: "", steps: [] };
   const el = addMessage(m, th);
   const body = el.querySelector(".body");
-  const tabId = state.tab?.id;
+  const tabId = th.tabId || null;
   let agentTab = tabId;
-  const render = (extra = "") => {
+  let extra = ""; // the thinking line or the confirm card under the steps
+  const render = (x) => {
+    if (x !== undefined) extra = x;
     body.innerHTML = `<ol class="steps">${m.steps.map(stepHtml).join("")}</ol>${extra}${m.text ? renderMarkdown(m.text) : ""}`;
     scrollDown();
+  };
+  // Steering: what the user sends while this runs is shown as a step and read
+  // by the agent before its next decision.
+  const who = state.profile.assistant;
+  const pendingNotes = [];
+  th.steer = [];
+  th.onSteer = (text) => {
+    const note = { status: "steer", title: `You: ${text}`, why: `${who} reads this before its next step` };
+    m.steps.push(note);
+    pendingNotes.push(note);
+    th.steer.push(text);
+    render();
+    persist();
+  };
+  const takeSteer = () => {
+    const texts = th.steer.splice(0);
+    for (const note of pendingNotes.splice(0, texts.length)) note.why = `${who} read this`;
+    if (texts.length) render();
+    return texts;
   };
   const toolFor = async (name, args) => {
     const a = { ...args };
@@ -563,15 +643,16 @@ async function runAct(task) {
       confirmActions: !!state.settings.confirmActions,
       callTool: toolFor,
       askChat: (prompt, signal) => askChat(prompt, { signal }),
+      takeSteer,
       confirm: (s) => new Promise((resolve) => {
         th.confirm = resolve;
         render(`<div class="confirm"><p>${esc(state.profile.assistant)} wants to <strong>${esc(describeAction(s.tool, s.args))}</strong>.${s.thought ? ` ${esc(s.thought)}` : ""}</p><div class="row-actions"><button type="button" class="btn-primary sm" data-confirm="yes">Allow</button><button type="button" class="btn-secondary sm" data-confirm="no">Stop</button></div></div>`);
       }),
       onEvent: (e) => {
         if (e.kind === "thinking") { render(`<span class="thinking"><span class="loader"></span><span>Step ${e.step}: deciding what to do</span></span>`); }
-        if (e.kind === "act") { m.steps.push({ status: "running", title: describeAction(e.tool, e.args), why: e.thought }); render(); }
+        if (e.kind === "act") { m.steps.push({ status: "running", title: describeAction(e.tool, e.args), why: e.thought }); render(""); }
         if (e.kind === "result") {
-          const s = m.steps[m.steps.length - 1];
+          const s = [...m.steps].reverse().find((x) => x.status === "running");
           if (s) { s.status = e.ok ? "ok" : "fail"; s.result = e.text.split("\n")[0].slice(0, 200); if (e.ok) s.title = e.text.split("\n")[0].slice(0, 140) || s.title; }
           render();
         }
@@ -581,13 +662,21 @@ async function runAct(task) {
     else if (result.ask) m.text = `**${state.profile.assistant} needs your input:** ${result.ask}`;
     else if (result.stopped) m.text = "_Stopped._";
     else if (result.error) m.text = `**Could not finish:** ${result.error}`;
-    render();
+    render("");
   } catch (err) {
     m.text = err.name === "AbortError" ? "_Stopped._" : `**Could not finish:** ${err.message}`;
-    render();
+    render("");
   } finally {
     th.confirm?.(false); th.confirm = null;
-    setBusy(th, null);
+    th.onSteer = null;
+    // Sent too late for this task: run it as the next one.
+    const late = th.steer.splice(0);
+    if (late.length) {
+      for (const note of pendingNotes) note.why = "Sent after the task ended, so it runs next";
+      th.queue.unshift({ text: late.join("\n"), mode: "act", opts: {} });
+      render();
+    }
+    finishRun(th, controller);
     persist();
   }
 }
@@ -761,11 +850,11 @@ async function askAboutRequest(requestId) {
 }
 
 function submitAsk(text, extraContext = "") {
-  if (cur().busy) return;
-  setMode("ask");
+  const th = cur();
   showView("chat");
-  addMessage({ role: "user", text });
-  runAsk(text, { extraContext });
+  if (th.busy) { th.queue.push({ text, mode: "ask", opts: { extraContext } }); renderQueue(th); return; }
+  setMode("ask");
+  start(th, text, "ask", { extraContext });
 }
 
 $("#console-ask").addEventListener("click", () => askAboutErrors());

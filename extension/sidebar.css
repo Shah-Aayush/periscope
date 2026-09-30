@@ -228,6 +228,7 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
 .step.running::before { border-color: var(--interactive); background: var(--interactive); animation: blink 1.2s infinite; }
 .step.ok::before { background: var(--support-success); border-color: var(--support-success); }
 .step.fail::before { background: var(--support-error); border-color: var(--support-error); }
+.step.steer::before { background: var(--support-info); border-color: var(--support-info); border-radius: 2px; }
 .step-title { color: var(--text-primary); }
 .step-why { color: var(--text-secondary); font-size: 12px; }
 .step-result { color: var(--text-secondary); font-size: 12px; font-family: "IBM Plex Mono", monospace; white-space: pre-wrap; max-height: 60px; overflow: hidden; }
@@ -265,6 +266,10 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
 .field textarea::placeholder { color: var(--text-placeholder); }
 .field textarea:focus { outline: 2px solid var(--focus); outline-offset: -2px; }
 .composer-row { display: flex; align-items: center; gap: 8px; }
+/* Messages waiting for the tab's current run */
+.queue { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 136px; overflow-y: auto; }
+.queue li { display: flex; align-items: center; gap: 8px; min-height: 32px; padding-left: 8px; background: var(--layer-02); border-left: 2px solid var(--interactive); font-size: 13px; }
+.queue .q-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
 .hint { flex: 1; min-width: 0; color: var(--text-secondary); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Content switcher */

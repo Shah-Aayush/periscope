@@ -82,3 +82,29 @@ test("agent stops when a confirmation is declined", async () => {
   assert.equal(res.stopped, true);
   assert.equal(called, false);
 });
+
+test("steering: a message sent mid-task reaches the next step, and a decision made without it is not acted on", async () => {
+  const mod = await import(pathToFileURL(path.join(REPO, "extension", "panel", "agent.js")));
+  const prompts = [];
+  const clicks = [];
+  const inbox = [];
+  const res = await mod.runAgent({
+    task: "Create a ticket for Ada",
+    signal: new AbortController().signal,
+    callTool: async (name, args) => { if (name === "browser_click") clicks.push(args.ref); return { content: [{ type: "text", text: name === "browser_snapshot" ? "- button \"Save\" [ref=e1]" : "ok" }] }; },
+    askChat: async (prompt) => {
+      prompts.push(prompt);
+      // The user steers while the model decides its first step.
+      if (prompts.length === 1) { inbox.push("Use Grace, not Ada"); return '{"thought":"save","tool":"browser_click","args":{"ref":"e1"}}'; }
+      return '{"thought":"switched","done":"Done for Grace."}';
+    },
+    takeSteer: () => inbox.splice(0),
+    onEvent: () => {},
+    confirm: async () => true,
+    confirmActions: false,
+  });
+  assert.equal(res.done, "Done for Grace.");
+  assert.deepEqual(clicks, [], "the click decided before the update must not run");
+  assert.ok(!prompts[0].includes("USER UPDATES (sent"));
+  assert.match(prompts[1], /USER UPDATES \(sent[\s\S]*- Use Grace, not Ada/);
+});

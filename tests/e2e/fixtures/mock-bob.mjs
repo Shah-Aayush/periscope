@@ -10,6 +10,7 @@
 //     whose outline line contains "Label".
 //   - "MOCK_ENV:NAME": the value of environment variable NAME, as the CLI sees it.
 //   - "MOCK_SLOW:ms" anywhere in the prompt: wait that long before answering.
+//   - Act prompts whose USER UPDATES contain "MOCK_STEER_DONE": finish at once ("Steered").
 //   - Anything else: the Markdown in $PERISCOPE_MOCK_ANSWER, or a short default.
 import fs from "node:fs";
 
@@ -31,7 +32,9 @@ process.stdin.on("end", async () => {
     const plan = JSON.parse(fs.readFileSync(process.env.PERISCOPE_MOCK_PLAN, "utf8"));
     const step = Number(prompt.match(/STEP: (\d+)/)?.[1] ?? 1);
     const outline = prompt.split("PAGE OUTLINE:")[1] ?? "";
-    const action = plan[step - 1] ?? { thought: "Everything is done.", done: "Done." };
+    const steered = prompt.includes("USER UPDATES (sent") && prompt.includes("MOCK_STEER_DONE");
+    const action = steered ? { thought: "The user changed the task.", done: "Steered: stopped as you asked." }
+      : plan[step - 1] ?? { thought: "Everything is done.", done: "Done." };
     reply = JSON.stringify(action).replace(/"@([^"]+)"/g, (m, label) => {
       const line = outline.split("\n").find((l) => l.includes(`"${label}"`) && l.includes("[ref="));
       const ref = line?.match(/\[ref=(e\d+)\]/)?.[1];
