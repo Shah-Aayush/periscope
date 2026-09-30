@@ -4,6 +4,10 @@
 
 - Chat CLIs that need an API key from the shell profile (for example Bob Shell's `BOB_API_KEY`) now get it: Periscope loads the login shell's environment, since Chrome starts the helper outside any terminal. `--doctor` checks keys a CLI declares it needs.
 - Clicking **Cancel** on Chrome's "started debugging this browser" bar now pauses Periscope until you click Resume.
+- While a JavaScript alert, confirm or prompt is open, tools say so at once instead of each waiting 20 seconds.
+- A timed-out shell profile load is retried on the next question instead of being kept for the helper's lifetime; the limit is now 20 seconds.
+- Setup and uninstall restart a helper that is already running, so Chrome picks up the new version without a browser restart.
+- `browser_resize` waits at most 3 seconds for the page to re-lay out.
 
 ## 5.0.0
 

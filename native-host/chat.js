@@ -99,7 +99,9 @@ function workDir() {
 // or PATH additions, is missing. Read it the way VS Code does for apps opened
 // from the Dock: run the user's login shell once, interactively, and have it
 // print its environment between two markers.
-const SHELL_ENV_TIMEOUT_MS = 10000;
+// The first interactive shell after login can be slow (measured over 10s on
+// macOS, about 3s after that).
+const SHELL_ENV_TIMEOUT_MS = 20000;
 const SHELL_ENV_SKIP = ["PWD", "OLDPWD", "SHLVL", "_", "PERISCOPE_SHELL_ENV"];
 let shellEnvPromise = null;
 let shellEnvValue = {};
@@ -145,7 +147,13 @@ function loadShellEnv(baseEnv = process.env) {
 /** The login shell's environment for the chat CLI ({} on Windows). Cached. */
 function shellEnvReady() {
   if (process.platform === "win32" || process.env.PERISCOPE_SHELL_ENV === "0") return Promise.resolve({});
-  shellEnvPromise ??= loadShellEnv().then((env) => { shellEnvValue = env; return env; });
+  shellEnvPromise ??= loadShellEnv().then((env) => {
+    shellEnvValue = env;
+    // Nothing came back (timeout or a broken profile): try again next time
+    // rather than running without the profile for the helper's whole life.
+    if (!Object.keys(env).length) shellEnvPromise = null;
+    return env;
+  });
   return shellEnvPromise;
 }
 

@@ -155,6 +155,10 @@ async function execOnce(tabId, path, arg) {
 
 /** Call a function on globalThis.__periscope in the tab, injecting it if needed. */
 export async function runInPage(tabId, path, arg, { timeoutMs = 20000 } = {}) {
+  // Scripts cannot run while alert/confirm/prompt is showing; say so now
+  // instead of waiting out the timeout.
+  const open = cdp.pendingDialog(tabId);
+  if (open) throw new ToolError(`A JavaScript ${open.type} is blocking the page: "${open.message}". Call browser_handle_dialog.`);
   const attempt = async () => {
     let result = await execOnce(tabId, path, arg);
     if (result?.__missing) {
@@ -716,8 +720,9 @@ const tools = {
     // Wait (briefly) until the page has re-laid out, so the next tool's
     // coordinates are computed against the new viewport.
     const settle = async (want) => {
-      for (let i = 0; i < 20; i++) {
-        const info = await runInPage(tab.id, "pageInfo", {}, { timeoutMs: 2000 }).catch(() => null);
+      const until = Date.now() + 3000;
+      while (Date.now() < until) {
+        const info = await runInPage(tab.id, "pageInfo", {}, { timeoutMs: Math.max(200, until - Date.now()) }).catch(() => null);
         if (info && want(info)) return;
         await sleep(50);
       }

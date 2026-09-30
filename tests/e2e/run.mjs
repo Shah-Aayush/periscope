@@ -182,6 +182,10 @@ try {
     const c = await mcp.callTool({ name: "browser_click", arguments: { ref: del } });
     expect(Date.now() - t0 < 8000, `click took ${Date.now() - t0}ms`);
     expect(textOf(c).includes("Delete every ticket?") && textOf(c).includes("browser_handle_dialog"), textOf(c));
+    // While the dialog is open, other tools say so at once instead of timing out.
+    const t1 = Date.now();
+    const s = await mcp.callTool({ name: "browser_snapshot", arguments: {} });
+    expect(s.isError && textOf(s).includes("blocking the page") && Date.now() - t1 < 2000, `snapshot with a dialog open took ${Date.now() - t1}ms: ${textOf(s).slice(0, 160)}`);
     const d = await mcp.callTool({ name: "browser_handle_dialog", arguments: { accept: true } });
     expect(!d.isError, textOf(d));
     const w = await mcp.callTool({ name: "browser_wait_for", arguments: { text: "All tickets deleted", timeoutMs: 4000 } });

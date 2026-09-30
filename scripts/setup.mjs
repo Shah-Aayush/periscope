@@ -281,6 +281,11 @@ async function install(argv) {
   cfg.clients = registered;
   writeJson(CONFIG, cfg);
 
+  // A helper that Chrome started earlier keeps running the old code and the
+  // old shell profile until the browser restarts; replace it now.
+  const running = await bridgeRequest("restart");
+  if (running?.restarting) ok(`Restarted the running helper (pid ${running.hostPid}); Chrome starts the new one in a few seconds.`);
+
   step("5. Load the extension (one time)");
   console.log(`  In Chrome open ${bold("chrome://extensions")}, turn on ${bold("Developer mode")}, click ${bold("Load unpacked")} and pick:`);
   console.log(`    ${bold(EXT_DIR)}`);
@@ -291,24 +296,30 @@ async function install(argv) {
 
 // ── Doctor ───────────────────────────────────────────────────────────────────
 
-function bridgeStatus(timeoutMs = 2500) {
+/** One request to the running helper over the bridge; null if none answers. */
+function bridgeRequest(type, timeoutMs = 2500) {
   return new Promise((resolve) => {
     const s = net.createConnection(bridgePath());
     const done = (r) => { clearTimeout(t); s.destroy(); resolve(r); };
-    const t = setTimeout(() => done({ ok: false, error: "timeout" }), timeoutMs);
+    const t = setTimeout(() => done(null), timeoutMs);
     let buf = "";
     s.on("connect", () => {
-      s.write(`${JSON.stringify({ type: "hello", clientId: "doctor" })}\n`);
-      s.write(`${JSON.stringify({ id: "d1", type: "status" })}\n`);
+      s.write(`${JSON.stringify({ type: "hello", clientId: type === "status" ? "doctor" : "setup" })}\n`);
+      s.write(`${JSON.stringify({ id: "r1", type })}\n`);
     });
     s.on("data", (d) => {
       buf += d;
       for (const line of buf.split("\n")) {
-        try { const m = JSON.parse(line); if (m.id === "d1") done({ ok: true, ...m.result }); } catch {}
+        try { const m = JSON.parse(line); if (m.id === "r1") done(m.result ?? {}); } catch {}
       }
     });
-    s.on("error", (e) => done({ ok: false, error: e.code ?? e.message }));
+    s.on("error", () => done(null));
   });
+}
+
+async function bridgeStatus(timeoutMs = 2500) {
+  const r = await bridgeRequest("status", timeoutMs);
+  return r ? { ok: true, ...r } : { ok: false, error: "no helper answered" };
 }
 
 function mcpSelfTest() {
@@ -407,6 +418,8 @@ async function doctor() {
 
 async function uninstall() {
   console.log(bold("\nPeriscope: uninstall\n"));
+  const running = await bridgeRequest("restart");
+  if (running?.restarting) ok(`stopped the running helper (pid ${running.hostPid})`);
   const found = browsers();
   for (const b of found) {
     const file = path.join(manifestDir(b), `${HOST_NAME}.json`);

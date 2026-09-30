@@ -19,6 +19,7 @@
  *   client -> host   { type: "hello", clientId }
  *   client -> host   { id, type: "call", name, args }
  *   client -> host   { id, type: "status" }
+ *   client -> host   { id, type: "restart" }       exit; Chrome starts a fresh host (setup uses this)
  *   host -> client   { id, result }                 result = MCP CallToolResult
  *   host -> client   { type: "extension", info }    sent on connect and on change
  *
@@ -142,6 +143,13 @@ function handleClientMessage(socket, msg) {
       id: msg.id,
       result: { connected: true, hostVersion: HOST_VERSION, hostPid: process.pid, pipe: PIPE_PATH, clients: clients.size, extension: extensionInfo },
     });
+    return;
+  }
+  if (msg.type === "restart") {
+    // After setup, so Chrome runs the new code with a freshly read shell profile.
+    log("restart requested");
+    socketSend(socket, { id: msg.id, result: { restarting: true, hostPid: process.pid } });
+    setTimeout(shutdown, 200);
     return;
   }
   if (msg.type === "call") {

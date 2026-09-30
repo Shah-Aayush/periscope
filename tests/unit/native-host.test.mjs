@@ -136,6 +136,21 @@ test("a second host waits and takes over the bridge when the first exits", async
   } finally { first.p.kill(); second.p.kill(); }
 });
 
+test("a restart request makes the host exit so Chrome starts a fresh one", async () => {
+  const pipe = pipeName("restart");
+  const host = startHost(pipe, tmpState());
+  try {
+    const exited = new Promise((r) => host.p.once("exit", r));
+    const c = await connectClient(pipe);
+    c.send({ id: "r", type: "restart" });
+    const m = await c.next((x) => x.id === "r");
+    assert.equal(m.result.restarting, true);
+    assert.equal(m.result.hostPid, host.p.pid);
+    await Promise.race([exited, new Promise((_, rej) => setTimeout(() => rej(new Error("host did not exit")), 5000))]);
+    c.s.destroy();
+  } finally { host.p.kill(); }
+});
+
 test("chat streams Bob Shell output as chunks and ends with done", async () => {
   const host = startHost(pipeName("chat"), tmpState());
   try {
