@@ -26,7 +26,7 @@ const TOOLS = [
   },
   {
     name: "browser_tabs",
-    description: "List, open, switch to, or close browser tabs. Opening or selecting a tab makes it the tab later calls act on.",
+    description: "List, open, switch to, or close browser tabs. Opening or selecting a tab makes it the tab later calls act on. Tabs you work in join a tab group named after the assistant; if the user allows only those tabs, the list shows just the group, and new pages should be opened with action \"new\".",
     inputSchema: {
       type: "object",
       properties: {

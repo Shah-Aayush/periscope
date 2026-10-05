@@ -13,7 +13,8 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import net from "node:net";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -85,9 +86,32 @@ function registerHostForProfile(profile) {
   }, null, 2));
 }
 
-export async function launchChrome({ port = 9333, env = {}, headless = false } = {}) {
+// A port nothing is listening on. A fixed port let a Chrome left over from an
+// earlier run (or someone else's) answer instead of the one this run started.
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => { const { port } = srv.address(); srv.close(() => resolve(port)); });
+  });
+}
+
+const running = new Set();
+// Never leave a test Chrome behind, even when the run is interrupted.
+function stopAllNow() { for (const c of running) killTree(c.proc); }
+process.once("exit", stopAllNow);
+for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(sig, () => { stopAllNow(); process.exit(130); });
+
+function killTree(proc) {
+  if (!proc?.pid) return;
+  if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(proc.pid), "/T", "/F"], { stdio: "ignore" });
+  else { try { proc.kill(); } catch {} }
+}
+
+export async function launchChrome({ port, env = {}, headless = false } = {}) {
   const bin = process.env.PERISCOPE_CHROME ?? CHROME_PATHS[process.platform]?.find((p) => fs.existsSync(p));
   if (!bin) throw new Error("Chrome not found; set PERISCOPE_CHROME");
+  port ??= await freePort();
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "periscope-e2e-"));
   registerHostForProfile(profile);
   const args = [
@@ -109,12 +133,15 @@ export async function launchChrome({ port = 9333, env = {}, headless = false } =
     await sleep(150);
   }
   const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
-  return { proc, port, profile, version };
+  const chrome = { proc, port, profile, version };
+  running.add(chrome);
+  return chrome;
 }
 
 export async function stopChrome(chrome) {
   if (!chrome) return;
-  try { chrome.proc.kill(); } catch {}
+  running.delete(chrome);
+  killTree(chrome.proc);
   await sleep(800);
   try { fs.rmSync(chrome.profile, { recursive: true, force: true }); } catch {}
 }

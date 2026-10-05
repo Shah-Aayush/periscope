@@ -174,6 +174,7 @@ MCP clients see these as the `periscope` server. Element refs like `e12` come fr
 - **Periscope itself sends nothing anywhere.** The MCP connection is a local socket (a named pipe on Windows) that only your user account can open. No network ports are opened. Panel chat goes to the CLI you picked; with Ollama it never leaves your machine, and with a cloud-backed CLI it goes wherever that CLI normally sends it.
 - **Secrets are scrubbed before they leave the browser**: bearer tokens, cookies, JWTs, GitHub, AWS, Slack and AI keys, password fields, and secret-looking JSON keys, in page text, console output, URLs and network bodies.
 - **You stay in control**: Stop and Pause, read-only or off for MCP clients, blocked sites, and optional "ask me before each action" for the panel agent.
+- **You can see which tabs it uses.** Tabs an agent works in join a blue "Periscope" tab group. Turn on **Let your AI agent use only tabs in that group** in settings and agents can use only those tabs; drag a tab into the group to share it.
 - **The agent does not enter passwords, payment details or one-time codes, or solve CAPTCHAs.** It hands those to you.
 - Chrome shows its own "started debugging this browser" bar while an agent controls a tab. That is Chrome's safety notice and cannot be hidden.
 - Chrome does not allow extensions on `chrome://` pages or the Chrome Web Store; Periscope says so clearly instead of failing silently.

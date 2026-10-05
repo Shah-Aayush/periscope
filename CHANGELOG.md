@@ -1,5 +1,10 @@
 # Changelog
 
+## 5.3.0
+
+- **See which tabs the agent uses.** Tabs it works in join a blue "Periscope" tab group in each window. Tabs you already grouped yourself are left alone.
+- **Optional: keep agents to that group.** Turn on "Let your AI agent use only tabs in that group" in settings. Agents then see and use only those tabs, and you share another tab by dragging it into the group.
+
 ## 5.2.0
 
 - **Keep typing while the agent works.** In Act, a new message steers the running task: it shows as a step and the agent reads it before its next move. Otherwise it waits in a queue above the input and runs next. Each queued message can be sent now or removed.

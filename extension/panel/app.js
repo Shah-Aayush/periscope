@@ -886,6 +886,8 @@ function renderSettings() {
   $("#set-cursor").checked = s.showCursor !== false;
   $("#set-scripts").checked = s.allowScripts !== false;
   $("#set-front").checked = s.bringToFront !== false;
+  $("#set-group").checked = s.groupTabs !== false;
+  $("#set-group-only").checked = !!s.groupOnly;
   $("#blocked-list").innerHTML = (s.blockedSites ?? []).map((h) => `<li>${esc(h)}<button type="button" data-unblock="${esc(h)}" aria-label="Unblock ${esc(h)}">${icon("close", 12)}</button></li>`).join("");
   const c = state.credit;
   const credit = c?.text ? ` · ${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.text)}</a>` : esc(c.text)}.` : "";
@@ -898,6 +900,8 @@ $("#set-confirm").addEventListener("change", (e) => saveSetting({ confirmActions
 $("#set-cursor").addEventListener("change", (e) => saveSetting({ showCursor: e.target.checked }));
 $("#set-scripts").addEventListener("change", (e) => saveSetting({ allowScripts: e.target.checked }));
 $("#set-front").addEventListener("change", (e) => saveSetting({ bringToFront: e.target.checked }));
+$("#set-group").addEventListener("change", (e) => saveSetting({ groupTabs: e.target.checked }));
+$("#set-group-only").addEventListener("change", (e) => saveSetting({ groupOnly: e.target.checked }));
 function addBlocked(host) {
   host = String(host ?? "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
   if (!host) return;

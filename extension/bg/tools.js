@@ -11,6 +11,7 @@
 
 import "../security.js";
 import * as cdp from "./cdp.js";
+import * as tabgroup from "./tabgroup.js";
 import * as capture from "./capture.js";
 
 const Sec = globalThis.PeriscopeSecurity;
@@ -24,6 +25,8 @@ const DEFAULT_SETTINGS = {
   blockedSites: [], // hostnames the assistant may never touch
   confirmActions: false, // panel Act mode asks before each action
   bringToFront: true, // bring Chrome forward when its window is hidden and the assistant must act
+  groupTabs: true, // tabs the assistant works in join its tab group
+  groupOnly: false, // agents may only use tabs in that group (the user drags tabs in to share them)
 };
 
 let workingTabId = null;
@@ -311,12 +314,19 @@ const tools = {
       `Agent access: ${settings.ideAccess}`,
       `Working tab: ${tab ? `[${tab.id}] ${tab.title || "(untitled)"} ${tab.url}` : "none"}`,
       `Open tabs: ${tabs.length}`,
+      `Tab group "${(await getBrand()).assistant}": ${(await tabgroup.groupTabs((await getBrand()).assistant)).length} tabs${settings.groupOnly ? " (agents may only use these)" : ""}`,
       debuggerBlocked ? "Note: chrome.debugger is blocked here, so clicks and typing use DOM events." : "",
     ].filter(Boolean).join("\n"));
   },
 
-  async browser_tabs(args, settings) {
+  async browser_tabs(args, settings, source) {
     const action = args.action ?? "list";
+    const title = (await getBrand()).assistant;
+    const strict = source === "ide" && settings.groupOnly;
+    if (strict && (action === "select" || action === "close") && args.tabId != null) {
+      const t = await chrome.tabs.get(Number(args.tabId)).catch(() => null);
+      if (t && !(await tabgroup.inGroup(t, title))) throw new ToolError(notInGroup(t, title));
+    }
     if (action === "new") {
       const url = args.url ? normalizeUrl(args.url) : "about:blank";
       await checkDestination(url, settings);
@@ -340,11 +350,13 @@ const tools = {
       if (workingTabId === tab.id) setWorkingTab(null);
       return text(`Closed tab [${tab.id}] ${tab.title}.`);
     }
-    const tabs = await chrome.tabs.query({});
+    const grouped = new Set((await tabgroup.groupTabs(title)).map((t) => t.id));
+    const tabs = (await chrome.tabs.query({})).filter((t) => !strict || grouped.has(t.id));
     let working = null;
     try { working = (await resolveTab({})).id; } catch {}
-    const lines = tabs.map((t) => `- [${t.id}] ${t.title || "(untitled)"} ${t.url}${t.active ? " (active)" : ""}${t.id === working ? " (working)" : ""}`);
-    return text(`${tabs.length} tabs:\n${lines.join("\n")}`);
+    const lines = tabs.map((t) => `- [${t.id}] ${t.title || "(untitled)"} ${t.url}${t.active ? " (active)" : ""}${t.id === working ? " (working)" : ""}${grouped.has(t.id) && !strict ? ` (in ${title}'s group)` : ""}`);
+    const head = strict ? `${tabs.length} tabs in ${title}'s tab group (you can only use these; open more with action "new")` : `${tabs.length} tabs`;
+    return text(`${head}:\n${lines.join("\n")}`);
   },
 
   async browser_navigate(args, settings) {
@@ -877,6 +889,21 @@ export const TOOL_NAMES = Object.keys(tools);
 /**
  * Run a tool. source is "ide" for MCP calls and "panel" for the side panel agent.
  */
+function notInGroup(tab, title) {
+  return `Tab [${tab.id}] is not in ${title}'s tab group, and the user allows agents to use only those tabs. Open pages with browser_tabs action "new", or ask the user to drag this tab into the "${title}" group.`;
+}
+
+// Tabs an agent used, and tabs the panel acted on (not ones it only read for
+// an answer), join the assistant's tab group.
+async function groupWorkingTab(name, args, source) {
+  if (name === "browser_status" || (name === "browser_tabs" && !["new", "select"].includes(args.action))) return;
+  if (source !== "ide" && READ_ONLY.has(name)) return;
+  const settings = await getSettings();
+  if (!settings.groupTabs && !settings.groupOnly) return;
+  const tab = await resolveTab(name === "browser_tabs" ? {} : args).catch(() => null);
+  await tabgroup.adopt(tab, (await getBrand()).assistant).catch(() => {});
+}
+
 export async function callTool(name, args = {}, source = "ide") {
   const fn = tools[name];
   const started = Date.now();
@@ -892,8 +919,13 @@ export async function callTool(name, args = {}, source = "ide") {
     if (name !== "browser_status" && name !== "browser_tabs") {
       const tab = await resolveTab(args ?? {}).catch(() => null);
       if (tab) await checkSite(tab, settings);
+      if (tab && source === "ide" && settings?.groupOnly) {
+        const title = (await getBrand()).assistant;
+        if (!(await tabgroup.inGroup(tab, title))) throw new ToolError(notInGroup(tab, title));
+      }
     }
-    result = await fn(args ?? {}, settings ?? (await getSettings()));
+    result = await fn(args ?? {}, settings ?? (await getSettings()), source);
+    if (!result.isError) await groupWorkingTab(name, args ?? {}, source);
   } catch (err) {
     result = fail(err instanceof ToolError ? err.message
       : err instanceof cdp.CdpTimeout
