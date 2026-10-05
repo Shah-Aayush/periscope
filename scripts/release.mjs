@@ -24,7 +24,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const DEFAULT_EXCLUDES = ["tests", "test-pages", "docs/images"];
+const DEFAULT_EXCLUDES = ["tests", "test-pages", "docs/images", "docs/media"];
 
 // Where each component keeps its version, and how to rewrite it.
 const STAMPS = [

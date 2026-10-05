@@ -145,7 +145,7 @@ function scan(name, dir) {
   const patterns = (fl.forbidden ?? []).map((p) => new RegExp(p, "gi"));
   let problems = 0;
   for (const f of gitFiles(dir)) {
-    if (/\.(png|jpe?g|gif|woff2?|ico)$/i.test(f)) continue;
+    if (/\.(png|jpe?g|gif|woff2?|ico|mp4|webm|mov|zip)$/i.test(f)) continue;
     const allows = (fl.allow ?? []).filter((a) => a.file === f);
     if (allows.some((a) => a.pattern === "")) continue;
     const lines = fs.readFileSync(path.join(dir, f), "utf8").split("\n");
