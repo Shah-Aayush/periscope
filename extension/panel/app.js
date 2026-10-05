@@ -163,6 +163,7 @@ async function loadBrand() {
     const b = await (await fetch(chrome.runtime.getURL("brand.json"))).json();
     Object.assign(state.profile, { assistant: b.assistant, tagline: b.tagline ?? "", agent: b.agent, agentShort: b.agentShort ?? b.agent });
     state.credit = b.credit ?? null;
+    state.repo = b.repo ?? "";
   } catch {}
   applyNames();
 }
@@ -241,12 +242,26 @@ function showThread(th) {
   scrollDown();
 }
 
+// A task that moves into a tab it opened keeps its conversation there, so the
+// panel shows its progress when Chrome switches to that tab. Existing
+// conversations in that tab are never replaced.
+function linkThread(tabId, th) {
+  const existing = state.threads.get(tabId);
+  if (existing === th || existing?.messages.length) return;
+  existing?.el.remove();
+  state.threads.set(tabId, th);
+  if (state.tab?.id === tabId) showThread(th);
+}
+
 function dropThread(tabId) {
   const th = state.threads.get(tabId);
   if (!th) return;
-  th.busy?.abort(); // the tab closed
-  th.el.remove();
   state.threads.delete(tabId);
+  // Still shown in another tab (see linkThread): keep it, and its run, going.
+  if (![...state.threads.values()].includes(th)) {
+    th.busy?.abort(); // the tab closed
+    th.el.remove();
+  }
   persist();
 }
 
@@ -450,7 +465,7 @@ function finishRun(th, controller) {
 // Conversations survive closing and reopening the panel (session storage).
 function persist() {
   const all = {};
-  for (const th of [...state.threads.values()].slice(-20)) {
+  for (const th of [...new Set(state.threads.values())].slice(-20)) {
     if (th.messages.length) all[th.tabId] = th.messages.slice(-40).map((m) => ({ role: m.role, text: m.text, steps: m.steps }));
   }
   chrome.storage.session.set({ periscopeThreads: all }).catch(() => {});
@@ -626,13 +641,18 @@ async function runAct(task, th = cur()) {
     if (texts.length) render();
     return texts;
   };
+  // Every call goes to the tab the agent is working in. That tab changes when it
+  // opens or selects one, or when one of its clicks opens a page in a new tab.
   const toolFor = async (name, args) => {
     const a = { ...args };
-    if (agentTab != null && !(name === "browser_tabs" && a.action === "new") && a.tabId == null) a.tabId = agentTab;
+    const tabsCall = name === "browser_tabs";
+    if (agentTab != null && !tabsCall && a.tabId == null) a.tabId = agentTab;
     const r = await callTool(name, a);
-    if (name === "browser_tabs" && a.action === "new" && !r.isError) {
-      const id = textOf(r).match(/\[(\d+)\]/); if (id) agentTab = Number(id[1]);
-    }
+    if (r.isError) return r;
+    if (tabsCall && a.action === "new") { const id = textOf(r).match(/\[(\d+)\]/); if (id) { agentTab = Number(id[1]); linkThread(agentTab, th); } }
+    if (tabsCall && a.action === "select" && a.tabId != null) agentTab = Number(a.tabId);
+    const opened = textOf(r).match(/opened a new tab \[(\d+)\]/);
+    if (opened) { agentTab = Number(opened[1]); linkThread(agentTab, th); }
     return r;
   };
   try {
@@ -889,9 +909,13 @@ function renderSettings() {
   $("#set-group").checked = s.groupTabs !== false;
   $("#set-group-only").checked = !!s.groupOnly;
   $("#blocked-list").innerHTML = (s.blockedSites ?? []).map((h) => `<li>${esc(h)}<button type="button" data-unblock="${esc(h)}" aria-label="Unblock ${esc(h)}">${icon("close", 12)}</button></li>`).join("");
+  const link = (url, text) => `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(text)}</a>`;
   const c = state.credit;
-  const credit = c?.text ? ` · ${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.text)}</a>` : esc(c.text)}.` : "";
-  $("#about").innerHTML = `Periscope ${esc(state.version)}${credit}<br>Troubleshoot with <code>node scripts/setup.mjs --doctor</code>.`;
+  const repo = state.repo;
+  const parts = [`Periscope ${esc(state.version)}`];
+  if (repo) parts.push(link(`${repo}/releases/tag/v${state.version}`, "What's new"), link(repo, "Source and downloads"), link(`${repo}/issues/new`, "Report a problem"));
+  if (c?.text) parts.push(c.url ? link(c.url, c.text) : esc(c.text));
+  $("#about").innerHTML = `${parts.join(" · ")}<br>Troubleshoot with <code>node scripts/setup.mjs --doctor</code>.`;
 }
 
 const saveSetting = (patch) => send({ type: "settings_set", patch });

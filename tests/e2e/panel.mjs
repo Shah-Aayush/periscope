@@ -214,6 +214,20 @@ try {
     expect(await pv(`return document.querySelector("#queue").hidden`), "nothing should be left in the queue");
   });
 
+  if (!REAL) await check("Act follows a link that opens in a new tab", async () => {
+    await pv(`document.querySelector("#new-chat").click(); document.querySelector('[data-mode="act"]').click();
+      const i = document.querySelector("#input"); i.value = "MOCK_PLAN:newtab Open the onboarding page"; document.querySelector("#send").click();`);
+    await waitFor(`!document.querySelector("#stop:not([hidden])") && [...document.querySelectorAll(".thread:not([hidden]) .msg.assistant .body")].pop()?.innerText.includes("onboarding portal")`, 30000).catch(() => {});
+    const steps = await pv(`return [...document.querySelectorAll(".thread:not([hidden]) .step")].map((s) => s.className + ": " + s.innerText.split("\\n")[0])`);
+    // Step 2 read the page in the new tab, not the playground it started on.
+    // Chrome switched to the new tab; the conversation followed it there.
+    const context = await pv(`return document.querySelector("#context-title").textContent`);
+    expect(/Onboarding/.test(context), `the panel shows ${context}`);
+    expect(steps.length >= 2 && /Onboarding Portal/i.test(steps[1]) && steps.every((s) => s.includes("ok")), steps.join("\n") || "no steps in the conversation shown for the new tab");
+    await swEval(`const [t] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/onboarding-form/*" }); if (t) await chrome.tabs.remove(t.id); const [p] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/playground/*" }); await chrome.tabs.update(p.id, { active: true }); return 1;`);
+    await waitFor(`document.querySelector("#context-title").textContent.includes("Acme")`, 5000);
+  });
+
   await check("Settings drawer shows connection and access", async () => {
     await pv(`document.querySelector("#open-settings").click()`);
     await sleep(300);

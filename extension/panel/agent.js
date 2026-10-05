@@ -37,7 +37,8 @@ Tools (use refs like "e12" from the latest PAGE OUTLINE):
 - browser_wait_for {"text"} or {"timeMs"}      wait for something to appear
 - browser_find {"query"}                       search the page for text when the outline is truncated
 - browser_get_text {}                          read the full page text
-- browser_tabs {"action":"new","url"}          open a new tab
+- browser_tabs {"action":"new","url"}          open a new tab (it becomes the tab you work in)
+- browser_tabs {"action":"list"} / {"action":"select","tabId":123}  see open tabs, or switch to one
 - browser_handle_dialog {"accept":true}        answer an alert/confirm dialog
 - browser_handoff {"message"}                  ask the user to do something themselves and wait
 - browser_console {"level":"error"} / browser_network {"status":"failed"}  debugging info
@@ -89,8 +90,10 @@ export async function runAgent({ task, callTool, askChat, onEvent, confirm, conf
   const history = [];
   const updates = []; // the user's steering messages, oldest first
   let lastResult = "";
+  // Outcomes of recent steps, to notice going in circles. Refs can change
+  // between snapshots, so this compares what happened, not the arguments.
+  const recent = [];
   let repeats = 0;
-  let lastKey = "";
   const pullSteer = () => {
     const fresh = takeSteer().filter((t) => String(t).trim());
     for (const text of fresh) { updates.push(text); history.push(`The user said: ${text}`); onEvent({ kind: "steer", text }); }
@@ -148,10 +151,6 @@ export async function runAgent({ task, callTool, askChat, onEvent, confirm, conf
       continue;
     }
 
-    const key = `${tool}:${JSON.stringify(args)}`;
-    repeats = key === lastKey ? repeats + 1 : 0;
-    lastKey = key;
-
     const stepInfo = { kind: "act", step, tool, args, thought: action.thought };
     if (confirmActions && ACTING.has(tool)) {
       onEvent({ ...stepInfo, kind: "confirm" });
@@ -165,6 +164,15 @@ export async function runAgent({ task, callTool, askChat, onEvent, confirm, conf
     onEvent({ kind: "result", step, tool, ok: !result.isError, text: rtext });
     lastResult = `${result.isError ? "ERROR: " : ""}${rtext}`;
     history.push(`${tool} ${JSON.stringify(args).slice(0, 160)} -> ${result.isError ? "FAILED: " : ""}${rtext.split("\n")[0].slice(0, 160)}`);
+
+    const outcome = `${tool}:${rtext.split("\n")[0]}`;
+    recent.push(outcome);
+    if (recent.length > 8) recent.shift();
+    repeats = recent.filter((o) => o === outcome).length - 1;
+    if (repeats >= 3) {
+      onEvent({ kind: "stopped", step, reason: "repeating" });
+      return { error: `I did the same thing ${repeats + 1} times ("${rtext.split("\n")[0].slice(0, 120)}") without getting further, so I stopped. The page may be waiting for you (a sign-in or a pop-up), or the next step is somewhere I cannot see.` };
+    }
   }
   return { error: `Stopped after ${maxSteps} steps without finishing.` };
 }

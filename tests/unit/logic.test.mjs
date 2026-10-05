@@ -108,3 +108,22 @@ test("steering: a message sent mid-task reaches the next step, and a decision ma
   assert.ok(!prompts[0].includes("USER UPDATES (sent"));
   assert.match(prompts[1], /USER UPDATES \(sent[\s\S]*- Use Grace, not Ada/);
 });
+
+test("agent stops when the same action keeps giving the same result", async () => {
+  const mod = await import(pathToFileURL(path.join(REPO, "extension", "panel", "agent.js")));
+  let clicks = 0;
+  const res = await mod.runAgent({
+    task: "Open the course",
+    signal: new AbortController().signal,
+    callTool: async (name) => {
+      if (name === "browser_click") clicks++;
+      return { content: [{ type: "text", text: name === "browser_snapshot" ? "- link \"Go to activity\" [ref=e7]" : "Clicked link \"Go to activity\"." }] };
+    },
+    askChat: async () => '{"thought":"open it","tool":"browser_click","args":{"ref":"e7"}}',
+    onEvent: () => {},
+    confirm: async () => true,
+    confirmActions: false,
+  });
+  assert.match(res.error ?? "", /same thing 4 times/);
+  assert.equal(clicks, 4);
+});

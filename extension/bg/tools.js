@@ -889,6 +889,30 @@ export const TOOL_NAMES = Object.keys(tools);
 /**
  * Run a tool. source is "ide" for MCP calls and "panel" for the side panel agent.
  */
+// Actions that can open a page in a new tab or window (target=_blank links,
+// window.open). If they do, the agent must follow it: otherwise the next call
+// reads the old page, finds the same link and clicks it again, in a loop.
+const OPENS_TABS = new Set(["browser_click", "browser_press_key", "browser_type", "browser_fill_form", "browser_select_option", "browser_drag", "browser_evaluate"]);
+
+function watchOpenedTabs(tab) {
+  const opened = [];
+  const onCreated = (t) => { if (t.openerTabId === tab.id || (t.openerTabId == null && t.windowId === tab.windowId)) opened.push(t.id); };
+  chrome.tabs.onCreated.addListener(onCreated);
+  return async (result) => {
+    await sleep(300); // window.open and link clicks create the tab right away
+    chrome.tabs.onCreated.removeListener(onCreated);
+    if (result.isError || !opened.length) return "";
+    const id = opened[opened.length - 1];
+    await waitForLoad(id, 15000);
+    const t = await chrome.tabs.get(id).catch(() => null);
+    if (!t) return "";
+    setWorkingTab(t.id);
+    const settings = await getSettings();
+    if (settings.groupTabs || settings.groupOnly) await tabgroup.adopt(t, (await getBrand()).assistant).catch(() => {});
+    return `\nThat opened a new tab [${t.id}] "${t.title || ""}" ${t.url || t.pendingUrl || ""}. It is now the working tab; pass tabId ${tab.id} to go back to the previous one.`;
+  };
+}
+
 function notInGroup(tab, title) {
   return `Tab [${tab.id}] is not in ${title}'s tab group, and the user allows agents to use only those tabs. Open pages with browser_tabs action "new", or ask the user to drag this tab into the "${title}" group.`;
 }
@@ -916,15 +940,22 @@ export async function callTool(name, args = {}, source = "ide") {
   try {
     if (!fn) throw new ToolError(`Unknown tool ${name}.`);
     const settings = await checkAccess(name, args ?? {}, source);
+    let tab = null;
     if (name !== "browser_status" && name !== "browser_tabs") {
-      const tab = await resolveTab(args ?? {}).catch(() => null);
+      tab = await resolveTab(args ?? {}).catch(() => null);
       if (tab) await checkSite(tab, settings);
       if (tab && source === "ide" && settings?.groupOnly) {
         const title = (await getBrand()).assistant;
         if (!(await tabgroup.inGroup(tab, title))) throw new ToolError(notInGroup(tab, title));
       }
     }
+    const followOpened = tab && OPENS_TABS.has(name) ? watchOpenedTabs(tab) : null;
     result = await fn(args ?? {}, settings ?? (await getSettings()), source);
+    if (followOpened) {
+      const note = await followOpened(result);
+      const first = result.content.find((c) => c.type === "text");
+      if (note && first) first.text += note;
+    }
     if (!result.isError) await groupWorkingTab(name, args ?? {}, source);
   } catch (err) {
     result = fail(err instanceof ToolError ? err.message

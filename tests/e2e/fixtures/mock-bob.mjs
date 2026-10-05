@@ -9,8 +9,10 @@
 //     $PERISCOPE_MOCK_PLAN for step N. "@Label" becomes the ref of the element
 //     whose outline line contains "Label".
 //   - "MOCK_ENV:NAME": the value of environment variable NAME, as the CLI sees it.
-//   - "MOCK_SLOW:ms" anywhere in the prompt: wait that long before answering.
+//   - "MOCK_SLOW:ms" anywhere in the prompt (or $PERISCOPE_MOCK_DELAY_MS): wait that long
+//     before answering. $PERISCOPE_MOCK_STREAM_MS paces the streamed reply (default 12).
 //   - Act prompts whose USER UPDATES contain "MOCK_STEER_DONE": finish at once ("Steered").
+//   - "MOCK_PLAN:name" in an Act task: use fixtures/plan-name.json instead of $PERISCOPE_MOCK_PLAN.
 //   - Anything else: the Markdown in $PERISCOPE_MOCK_ANSWER, or a short default.
 import fs from "node:fs";
 
@@ -29,7 +31,8 @@ process.stdin.on("end", async () => {
   out({ type: "message", role: "user", content: prompt.slice(0, 200) });
   let reply;
   if (prompt.includes("Your JSON:") && process.env.PERISCOPE_MOCK_PLAN) {
-    const plan = JSON.parse(fs.readFileSync(process.env.PERISCOPE_MOCK_PLAN, "utf8"));
+    const named = prompt.match(/MOCK_PLAN:([\w-]+)/)?.[1]; // a task can pick fixtures/plan-<name>.json
+    const plan = JSON.parse(fs.readFileSync(named ? new URL(`./plan-${named}.json`, import.meta.url) : process.env.PERISCOPE_MOCK_PLAN, "utf8"));
     const step = Number(prompt.match(/STEP: (\d+)/)?.[1] ?? 1);
     const outline = prompt.split("PAGE OUTLINE:")[1] ?? "";
     const steered = prompt.includes("USER UPDATES (sent") && prompt.includes("MOCK_STEER_DONE");
@@ -49,12 +52,13 @@ process.stdin.on("end", async () => {
   } else {
     reply = prompt.match(/MOCK_REPLY:(.*)/)?.[1]?.trim() ?? `Mock Bob here. I read ${prompt.length} characters of context.`;
   }
-  const slow = Number(prompt.match(/MOCK_SLOW:(\d+)/)?.[1] ?? 0);
+  const slow = Number(prompt.match(/MOCK_SLOW:(\d+)/)?.[1] ?? process.env.PERISCOPE_MOCK_DELAY_MS ?? 0);
   if (slow) await new Promise((r) => setTimeout(r, slow));
   out({ type: "message", role: "assistant", content: "<thinking>planning the answer</thinking>", delta: true });
+  const pace = Number(process.env.PERISCOPE_MOCK_STREAM_MS ?? 12);
   for (const piece of reply.match(/[\s\S]{1,12}/g) ?? []) {
     out({ type: "message", role: "assistant", content: piece, delta: true });
-    await new Promise((r) => setTimeout(r, 12));
+    await new Promise((r) => setTimeout(r, pace));
   }
   out({ type: "result", status: "success", stats: {} });
   process.exit(0);

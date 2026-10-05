@@ -363,6 +363,19 @@ try {
     expect(!s.isError, textOf(s));
   });
 
+  await check("a click that opens a new tab moves the agent there", async () => {
+    const link = textOf(await mcp.callTool({ name: "browser_find", arguments: { query: "Onboarding" } })).match(/link "Onboarding".*\[ref=(e\d+)\]/)?.[1];
+    expect(link, "no Onboarding link on the playground");
+    const c = textOf(await mcp.callTool({ name: "browser_click", arguments: { ref: link } }));
+    const id = Number(c.match(/opened a new tab \[(\d+)\]/)?.[1]);
+    expect(id, c);
+    const st = textOf(await mcp.callTool({ name: "browser_status", arguments: {} }));
+    expect(st.includes(`Working tab: [${id}]`) && st.includes("Onboarding"), st);
+    const back = Number(c.match(/pass tabId (\d+)/)?.[1]);
+    await mcp.callTool({ name: "browser_tabs", arguments: { action: "close", tabId: id } });
+    await mcp.callTool({ name: "browser_tabs", arguments: { action: "select", tabId: back } });
+  });
+
   await check("tabs the agent uses join its tab group; strict mode keeps it there", async () => {
     const sw = (await (await fetch(`http://127.0.0.1:${chrome.port}/json/list`)).json()).find((t) => t.type === "service_worker" && t.url.includes(EXT_ID));
     const { cdpConnect } = await import("./lib.mjs");

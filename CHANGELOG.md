@@ -1,5 +1,12 @@
 # Changelog
 
+## 5.3.1
+
+- **Links that open a new tab no longer cause loops.** When a click opens a page in a new tab, the agent now carries on in that tab (and the tool result says so) instead of re-reading the old page and clicking the same link again. In the side panel, the conversation follows it into the new tab.
+- **Act stops when it goes in circles.** If the same step gives the same result four times, it stops and says so, instead of using up all its steps.
+- Act can list and switch tabs.
+- Settings → About links to what's new, the source and downloads, and a place to report a problem.
+
 ## 5.3.0
 
 - **See which tabs the agent uses.** Tabs it works in join a blue "Periscope" tab group in each window. Tabs you already grouped yourself are left alone.

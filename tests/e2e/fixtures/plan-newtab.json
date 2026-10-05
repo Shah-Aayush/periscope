@@ -1,0 +1,5 @@
+[
+  { "thought": "Open the onboarding page.", "tool": "browser_click", "args": { "ref": "@Onboarding" } },
+  { "thought": "Read the page I am on now.", "tool": "browser_get_text", "args": {} },
+  { "thought": "I am on the onboarding portal.", "done": "Opened the onboarding portal." }
+]
