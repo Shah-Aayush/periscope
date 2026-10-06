@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.4.0
+
+- **The side panel answers much faster with CLIs that speak the Agent Client Protocol** (Bob Shell today). Periscope keeps one session open instead of starting the CLI for every question and every Act step: about 2 seconds per prompt instead of about 11 with Bob Shell 2.0.5. Each conversation and each Act task keeps its own session. Other CLIs, and Bob without ACP, work as before.
+- In those sessions Periscope rejects every request from the CLI to run a command or edit a file, so a web page cannot talk it into doing either.
+- Fixed "Nested session not allowed" when Chrome was started from a Bob Shell terminal.
+
 ## 5.3.2
 
 - **Fixed "images exceed the maximum supported total size".** Screenshots were sent at full screen resolution (2x on Retina, and full pages could be huge), and every one stays in the agent's conversation. They are now scaled to at most about 1.2 megapixels (2.4 for a full page) and kept under 350 KB, which is also the size models work at.

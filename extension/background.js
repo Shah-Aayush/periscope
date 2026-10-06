@@ -76,10 +76,13 @@ async function handlePanelMessage(port, msg) {
         onStatus: (text) => reply({ type: "chat_status", id: msg.id, text }),
         onDone: () => { chats.delete(msg.id); reply({ type: "chat_done", id: msg.id }); },
         onError: (text) => { chats.delete(msg.id); reply({ type: "chat_error", id: msg.id, text }); },
-      });
+      }, msg.session);
       chats.set(msg.id, nid);
       return;
     }
+    case "chat_end":
+      native.endChat(msg.session);
+      return;
     case "chat_abort":
       native.abortChat(chats.get(msg.id));
       chats.delete(msg.id);

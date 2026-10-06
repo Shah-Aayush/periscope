@@ -71,7 +71,7 @@ function callTool(name, args = {}) {
   });
 }
 
-function askChat(prompt, { signal, onChunk, onStatus } = {}) {
+function askChat(prompt, { signal, onChunk, onStatus, session } = {}) {
   return new Promise((resolve, reject) => {
     const id = `c${++rpcSeq}`;
     let text = "";
@@ -86,7 +86,7 @@ function askChat(prompt, { signal, onChunk, onStatus } = {}) {
       pending.delete(id);
       reject(new DOMException("Stopped", "AbortError"));
     }, { once: true });
-    send({ type: "chat", id, prompt });
+    send({ type: "chat", id, prompt, session });
   });
 }
 
@@ -260,6 +260,7 @@ function dropThread(tabId) {
   // Still shown in another tab (see linkThread): keep it, and its run, going.
   if (![...state.threads.values()].includes(th)) {
     th.busy?.abort(); // the tab closed
+    endChatSession(th);
     th.el.remove();
   }
   persist();
@@ -397,6 +398,12 @@ function addMessage(m, th = cur()) {
 
 function scrollDown() { const m = $("#messages"); m.scrollTop = m.scrollHeight; }
 
+/** Let the helper close the CLI session behind this conversation. */
+function endChatSession(th) {
+  if (th.chatKey) send({ type: "chat_end", session: th.chatKey });
+  th.chatKey = null;
+}
+
 function setBusy(th, controller, kind = null) {
   th.busy = controller;
   th.kind = controller ? kind : null;
@@ -509,6 +516,7 @@ function autosize() {
 $("#new-chat").addEventListener("click", () => {
   const th = cur();
   th.queue = [];
+  endChatSession(th); // a new chat starts a new CLI session
   th.busy?.abort();
   renderQueue(th);
   th.messages = [];
@@ -588,7 +596,9 @@ async function runAsk(text, { audit = false, extraContext = "" } = {}, th = cur(
       "Assistant:",
     ].join("\n");
     let rendered = 0;
+    th.chatKey ??= `ask-${th.tabId}-${Date.now()}`;
     await askChat(prompt, {
+      session: th.chatKey,
       signal: controller.signal,
       onChunk: (full) => {
         m.text = full;
@@ -610,6 +620,7 @@ async function runAsk(text, { audit = false, extraContext = "" } = {}, th = cur(
 
 async function runAct(task, th = cur()) {
   const controller = new AbortController();
+  const actKey = `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`; // one CLI session per task
   setBusy(th, controller, "act");
   const m = { role: "assistant", text: "", steps: [] };
   const el = addMessage(m, th);
@@ -662,7 +673,7 @@ async function runAct(task, th = cur()) {
       signal: controller.signal,
       confirmActions: !!state.settings.confirmActions,
       callTool: toolFor,
-      askChat: (prompt, signal) => askChat(prompt, { signal }),
+      askChat: (prompt, signal) => askChat(prompt, { signal, session: actKey }),
       takeSteer,
       confirm: (s) => new Promise((resolve) => {
         th.confirm = resolve;
@@ -688,6 +699,7 @@ async function runAct(task, th = cur()) {
     render("");
   } finally {
     th.confirm?.(false); th.confirm = null;
+    send({ type: "chat_end", session: actKey });
     th.onSteer = null;
     // Sent too late for this task: run it as the next one.
     const late = th.steer.splice(0);

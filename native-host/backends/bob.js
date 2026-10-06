@@ -35,6 +35,15 @@ module.exports = {
   // --disable-mcp: the panel only needs an answer, and starting every MCP
   // server the user has configured (some run in Docker) on each question is slow.
   invocation: (prompt) => ({ args: ["run", "-f", "stream-json", "--accept-license", "--disable-mcp"], stdin: prompt }),
+  // Long-lived sessions: `bob acp` (Agent Client Protocol). Measured on 2.0.5:
+  // a session takes ~8 s to open once, then ~2 s per prompt, against ~11 s for
+  // every `bob run`. --trust covers only Periscope's own work folder; ACP signs
+  // in with BOBSHELL_API_KEY. No --auto-approve: Periscope rejects every tool
+  // request, since the panel only needs answers.
+  acp: {
+    args: ["acp", "--accept-license", "--trust", "--disable-mcp", "--disable-subagents"],
+    env: (env) => (env.BOBSHELL_API_KEY || !env.BOB_API_KEY ? {} : { BOBSHELL_API_KEY: env.BOB_API_KEY }),
+  },
   parser(emit, fail) {
     let streamed = false;
     let thinking = false;

@@ -160,9 +160,15 @@ function shellEnvReady() {
 /** Read the profile again next time, for example after the user added a missing key. */
 function forgetShellEnv() { shellEnvPromise = null; }
 
+// Variables a CLI sets for its own child processes. Inherited (for example when
+// Chrome was started from a Bob Shell terminal) they make it refuse to start:
+// "Nested session not allowed".
+const NESTED_SESSION_VARS = ["BOB_SESSION", "BOB_SUPERVISED"];
+
 function childEnv(binPath) {
   const home = os.homedir();
   const base = { ...process.env, ...shellEnvValue };
+  for (const k of NESTED_SESSION_VARS) delete base[k];
   const extra = process.platform === "win32" ? [] : ["/opt/homebrew/bin", "/usr/local/bin", path.join(home, ".local", "bin"), "/usr/bin", "/bin"];
   return {
     ...base,
@@ -171,6 +177,90 @@ function childEnv(binPath) {
     // then runs on the Node it was installed with, e.g. an nvm version.
     PATH: [binPath ? path.dirname(binPath) : null, path.dirname(process.execPath), ...extra, base.PATH || ""].filter(Boolean).join(path.delimiter),
     FORCE_COLOR: "0", NO_COLOR: "1", TERM: "dumb",
+  };
+}
+
+// ── Long-lived sessions (Agent Client Protocol) ──────────────────────────────
+
+const { AcpClient } = require("./acp");
+const acpClients = new Map(); // CLI path -> AcpClient
+const acpBroken = new Set();  // CLI paths whose ACP mode failed; they use one process per prompt
+
+function acpFor(chat) {
+  const { backend } = chat;
+  if (!backend.acp || !chat.path || acpBroken.has(chat.path) || process.env.PERISCOPE_NO_ACP === "1") return null;
+  let c = acpClients.get(chat.path);
+  if (!c || c.dead) {
+    const env = childEnv(chat.path);
+    Object.assign(env, backend.acp.env?.(env) ?? {});
+    c = new AcpClient({
+      bin: chat.path, args: backend.acp.args, env, cwd: workDir(), label: backend.label,
+      shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(chat.path),
+    });
+    acpClients.set(chat.path, c);
+  }
+  return c;
+}
+
+/** Start the CLI and open sessions ahead of the first question. */
+function warmChat(chat) {
+  const c = acpFor(chat);
+  if (!c) return;
+  c.start().then(() => c.fill()).catch(() => {});
+}
+
+/** The conversation behind a session key is over; its session can go. */
+function endChat(chat, key) {
+  if (key) acpFor(chat)?.forget(key);
+}
+
+/**
+ * Run one prompt in the conversation `key` (a fresh session when there is no
+ * key). Same handlers and return value as runChat. Falls back to runChat when
+ * the CLI cannot do ACP.
+ */
+function runChatSession(chat, prompt, handlers, key) {
+  const client = chat?.path ? acpFor(chat) : null;
+  if (!client) return runChat(chat, prompt, handlers);
+  const { backend } = chat;
+  const started = Date.now();
+  const secs = () => Math.round((Date.now() - started) / 1000);
+  let gotText = false;
+  let finished = false;
+  let fallback = null;
+  const status = setInterval(() => {
+    if (gotText) return;
+    handlers.onStatus?.(`${backend.label} is thinking… ${secs()}s`);
+    if (secs() >= NO_ANSWER_TIMEOUT_S) end(() => handlers.onError(`${backend.label}: no answer after ${NO_ANSWER_TIMEOUT_S}s. Run \`${backend.command}\` in a terminal to check it works.`), true);
+  }, 1000);
+  const end = (fn, cancel = false) => {
+    if (finished) return;
+    finished = true;
+    clearInterval(status);
+    if (cancel) turn.cancel();
+    fn();
+  };
+  const turn = client.prompt(key, prompt, {
+    onChunk: (t) => { if (finished) return; if (t.trim()) gotText = true; handlers.onChunk(t); },
+    onDone: () => end(() => handlers.onDone()),
+    onError: (err) => {
+      const msg = String(err?.message ?? err);
+      if (backend.authError?.test(msg)) { forgetShellEnv(); end(() => handlers.onError(backend.authHelp ?? msg)); return; }
+      // The CLI could not start a session at all: use one process per prompt from now on.
+      if (!gotText && (client.dead || /initialize|session|not supported|unknown (command|option)/i.test(msg))) {
+        acpBroken.add(chat.path);
+        client.stop();
+        end(() => { fallback = runChat(chat, prompt, handlers); });
+        return;
+      }
+      end(() => handlers.onError(`${backend.label}: ${msg}`));
+    },
+  });
+  return {
+    kill() {
+      if (fallback) { try { fallback.kill(); } catch {} return; }
+      end(() => {}, true);
+    },
   };
 }
 
@@ -312,4 +402,4 @@ function describeChat(chat) {
   return { id: chat.backend.id, label: chat.backend.label, install: chat.backend.install, path: chat.path, model: chat.model ?? null };
 }
 
-module.exports = { loadBackends, resolveChat, runChat, checkChat, describeChat, locate, versionAtLeast, shellEnvReady, loadShellEnv, parseShellEnv, BRAND };
+module.exports = { loadBackends, resolveChat, runChat, runChatSession, warmChat, endChat, checkChat, describeChat, locate, versionAtLeast, shellEnvReady, loadShellEnv, parseShellEnv, BRAND };

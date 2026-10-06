@@ -26,14 +26,16 @@
  *   host -> ext      { type: "BRIDGE_CALL", id, name, args }
  *   ext  -> host     { type: "BRIDGE_RESULT", id, result }
  *   ext  -> host     { type: "HELLO", info }
+ *   ext  -> host     { id, type: "chat", prompt, session? }   session: conversation key (see handleChat)
+ *   ext  -> host     { type: "chat_end", session }           that conversation is over
  */
 
 const fs = require("fs");
 const net = require("net");
 const { bridgePath, stateDir, logPath } = require("../shared/bridge-path");
-const { resolveChat, runChat, checkChat, describeChat, shellEnvReady, BRAND } = require("./chat");
+const { resolveChat, runChatSession, warmChat, endChat, checkChat, describeChat, shellEnvReady, BRAND } = require("./chat");
 
-const HOST_VERSION = "5.3.2";
+const HOST_VERSION = "5.4.0";
 const PIPE_PATH = bridgePath();
 
 // ── Logging (Chrome discards stderr, so keep a small file for `doctor`) ──────
@@ -82,7 +84,9 @@ function readExtensionMessages(onMessage) {
 
 const activeChats = new Map(); // id -> ChildProcess
 
-async function handleChat({ id, prompt }) {
+// `session` names a conversation (a panel tab's chat, or one Act task): its
+// turns go to the same CLI session, which remembers them.
+async function handleChat({ id, prompt, session }) {
   if (!prompt) { sendToExtension({ id, type: "error", text: "No prompt." }); return; }
   // Stand-in until the CLI starts, so Stop works while the shell profile loads.
   const pending = { kill() { this.aborted = true; } };
@@ -90,13 +94,18 @@ async function handleChat({ id, prompt }) {
   await shellEnvReady();
   if (pending.aborted || activeChats.get(id) !== pending) return;
   activeChats.delete(id);
-  const child = runChat(resolveChat(), prompt, {
+  const started = Date.now();
+  const child = runChatSession(resolveChat(), prompt, {
     onChunk: (text) => sendToExtension({ id, type: "chunk", text }),
     onStatus: (text) => sendToExtension({ id, type: "status", text }),
-    onDone: () => { activeChats.delete(id); sendToExtension({ id, type: "done" }); },
+    onDone: () => { activeChats.delete(id); if (Date.now() - started > 15000) log(`chat ${Date.now() - started}ms`); sendToExtension({ id, type: "done" }); },
     onError: (text) => { activeChats.delete(id); log("chat error:", text.slice(0, 300)); sendToExtension({ id, type: "error", text }); },
-  });
+  }, session);
   if (child) activeChats.set(id, child);
+}
+
+function handleChatEnd({ session }) {
+  endChat(resolveChat(), session);
 }
 
 function handleAbort({ id }) {
@@ -114,6 +123,7 @@ function handleWarmup({ id }) {
   const chat = resolveChat();
   shellEnvReady().then(() => checkChat(chat, (r) => {
     const elapsed = Math.round((Date.now() - started) / 1000);
+    if (r.ok) warmChat(chat); // open sessions now, so the first question does not wait
     if (r.ok) sendToExtension({ id, type: "warmup_done", elapsed, version: `${chat.backend.label} ${r.version}`.trim() });
     else sendToExtension({ id, type: "warmup_error", elapsed, text: r.error });
   }));
@@ -264,6 +274,7 @@ readExtensionMessages((msg) => {
   switch (msg.type) {
     case "chat": return handleChat(msg);
     case "abort": return handleAbort(msg);
+    case "chat_end": return handleChatEnd(msg);
     case "warmup": return handleWarmup(msg);
     case "HELLO":
       extensionInfo = { ...extensionInfo, ...(msg.info || {}) };

@@ -38,7 +38,8 @@ function startHost(pipe, stateDir, env = { ...process.env, PERISCOPE_SHELL_ENV: 
     const fn = (m) => { if (pred(m)) { clearTimeout(t); listeners.delete(fn); resolve(m); } };
     listeners.add(fn);
   });
-  return { p, send: (o) => p.stdin.write(frame(o)), next };
+  const onMessage = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
+  return { p, send: (o) => p.stdin.write(frame(o)), next, onMessage };
 }
 
 function connectClient(pipe) {
@@ -194,4 +195,72 @@ test("the chat CLI gets keys from the login shell profile", { skip: process.plat
     assert.equal(chunks.join(""), "BOB_API_KEY=from-profile");
     void collector;
   } finally { host.p.kill(); fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+// ── Long-lived CLI sessions (ACP) ────────────────────────────────────────────
+
+async function ask(host, id, prompt, session, ms = 20000) {
+  let text = "";
+  const done = new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`no answer to ${prompt}`)), ms);
+    const off = host.onMessage((m) => {
+      if (m.id !== id) return;
+      if (m.type === "chunk") text += m.text;
+      if (m.type === "done" || m.type === "error") { clearTimeout(t); off(); resolve({ ...m, text }); }
+    });
+  });
+  host.send({ id, type: "chat", prompt, session });
+  return done;
+}
+
+test("turns of one conversation share a CLI session; another conversation gets its own", async () => {
+  const host = startHost(pipeName("acp"), tmpState());
+  try {
+    const a1 = await ask(host, 1, "MOCK_TURNS", "conv-a");
+    const a2 = await ask(host, 2, "MOCK_TURNS", "conv-a");
+    const b1 = await ask(host, 3, "MOCK_TURNS", "conv-b");
+    const s = (r) => r.text.match(/session=(\S+)/)?.[1];
+    assert.match(a1.text, /turns=1/);
+    assert.match(a2.text, /turns=2/);
+    assert.equal(s(a1), s(a2));
+    assert.match(b1.text, /turns=1/);
+    assert.notEqual(s(b1), s(a1));
+    // Ending the conversation closes its session: the next turn starts fresh.
+    host.send({ type: "chat_end", session: "conv-a" });
+    const a3 = await ask(host, 4, "MOCK_TURNS", "conv-a");
+    assert.match(a3.text, /turns=1/);
+    assert.notEqual(s(a3), s(a1));
+  } finally { host.p.kill(); }
+});
+
+test("the CLI's requests to run tools are rejected", async () => {
+  const host = startHost(pipeName("acp-perm"), tmpState());
+  try {
+    const r = await ask(host, 1, "MOCK_TOOL", "conv");
+    assert.equal(r.type, "done");
+    assert.equal(r.text, "permission=reject_once");
+  } finally { host.p.kill(); }
+});
+
+test("Stop cancels an answer in a session, and the conversation carries on", async () => {
+  const host = startHost(pipeName("acp-stop"), tmpState());
+  try {
+    const slow = ask(host, 1, "MOCK_SLOW:4000 MOCK_REPLY:too late", "conv");
+    await new Promise((r) => setTimeout(r, 600));
+    host.send({ id: 1, type: "abort" });
+    const r = await slow;
+    assert.equal(r.aborted, true);
+    assert.ok(!r.text.includes("too late"));
+    const next = await ask(host, 2, "MOCK_REPLY:still here", "conv");
+    assert.equal(next.text, "still here");
+  } finally { host.p.kill(); }
+});
+
+test("a CLI without ACP falls back to one process per prompt", async () => {
+  const host = startHost(pipeName("acp-none"), tmpState(), { ...process.env, PERISCOPE_SHELL_ENV: "0", PERISCOPE_MOCK_NO_ACP: "1" });
+  try {
+    const r = await ask(host, 1, "MOCK_REPLY:via bob run", "conv");
+    assert.equal(r.type, "done");
+    assert.equal(r.text, "via bob run");
+  } finally { host.p.kill(); }
 });

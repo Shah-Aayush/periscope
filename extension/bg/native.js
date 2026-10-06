@@ -122,19 +122,28 @@ async function onMessage(msg) {
   }
 }
 
-/** Run a prompt through the configured chat CLI. Returns the request id (for abort). */
-export function askChat(prompt, handlers) {
+/**
+ * Run a prompt through the configured chat CLI. `session` names the
+ * conversation, so its turns share one CLI session. Returns the request id (for abort).
+ */
+export function askChat(prompt, handlers, session) {
   const p = connect();
   const id = ++reqId;
   if (!p) { handlers.onError?.(hostProblem()); return id; }
   pending.set(id, handlers);
-  p.postMessage({ id, type: "chat", prompt });
+  p.postMessage({ id, type: "chat", prompt, session });
   return id;
 }
 
 /** Append a line to the helper's log (~/.periscope/host.log), for diagnosis. */
 export function log(text) {
   try { port?.postMessage({ type: "LOG", text: String(text).slice(0, 500) }); } catch {}
+}
+
+/** The conversation `session` is over (new chat, tab closed, Act task done). */
+export function endChat(session) {
+  if (!session) return;
+  try { port?.postMessage({ type: "chat_end", session }); } catch {}
 }
 
 export function abortChat(id) {
