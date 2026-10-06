@@ -33,7 +33,7 @@ const net = require("net");
 const { bridgePath, stateDir, logPath } = require("../shared/bridge-path");
 const { resolveChat, runChat, checkChat, describeChat, shellEnvReady, BRAND } = require("./chat");
 
-const HOST_VERSION = "5.3.1";
+const HOST_VERSION = "5.3.2";
 const PIPE_PATH = bridgePath();
 
 // ── Logging (Chrome discards stderr, so keep a small file for `doctor`) ──────

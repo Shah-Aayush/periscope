@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.3.2
+
+- **Fixed "images exceed the maximum supported total size".** Screenshots were sent at full screen resolution (2x on Retina, and full pages could be huge), and every one stays in the agent's conversation. They are now scaled to at most about 1.2 megapixels (2.4 for a full page) and kept under 350 KB, which is also the size models work at.
+
 ## 5.3.1
 
 - **Links that open a new tab no longer cause loops.** When a click opens a page in a new tab, the agent now carries on in that tab (and the tool result says so) instead of re-reading the old page and clicking the same link again. In the side panel, the conversation follows it into the new tab.

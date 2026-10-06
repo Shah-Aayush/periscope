@@ -95,6 +95,52 @@ class ToolError extends Error {}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// ── Images ───────────────────────────────────────────────────────────────────
+
+function base64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function blobToBase64(blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+/**
+ * Screenshots stay in the agent's conversation, and clients cap the total
+ * image size per request ("images exceed the maximum supported total size").
+ * Retina captures are 2x and full pages can be huge, so scale to at most
+ * maxPixels (long edge maxEdge: models downscale past ~1568 px anyway) and
+ * re-encode until the JPEG is under maxBytes.
+ */
+async function fitImage(b64, { maxEdge = 1568, maxPixels = 1_200_000, maxBytes = 350_000 } = {}) {
+  let bmp;
+  try { bmp = await createImageBitmap(new Blob([base64ToBytes(b64)], { type: "image/jpeg" })); }
+  catch { return { data: b64, scaled: false }; }
+  const { width, height } = bmp;
+  let scale = Math.min(1, maxEdge / Math.max(width, height), Math.sqrt(maxPixels / (width * height)));
+  if (scale >= 1 && b64.length * 0.75 <= maxBytes) { bmp.close(); return { data: b64, width, height, scaled: false }; }
+  let best = null;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const quality = [0.8, 0.65, 0.5][attempt % 3];
+    const w = Math.max(1, Math.round(width * scale));
+    const h = Math.max(1, Math.round(height * scale));
+    const canvas = new OffscreenCanvas(w, h);
+    canvas.getContext("2d").drawImage(bmp, 0, 0, w, h);
+    const blob = await canvas.convertToBlob({ type: "image/jpeg", quality });
+    best = { blob, w, h };
+    if (blob.size <= maxBytes) break;
+    if (attempt % 3 === 2) scale *= 0.75; // lower quality was not enough: shrink too
+  }
+  bmp.close();
+  return { data: await blobToBase64(best.blob), width: best.w, height: best.h, scaled: best.w < width };
+}
+
 // ── Tabs ─────────────────────────────────────────────────────────────────────
 
 const RESTRICTED = /^(chrome|chrome-extension|edge|brave|about|devtools|view-source|chrome-search|chrome-untrusted):/i;
@@ -618,7 +664,9 @@ const tools = {
     } finally {
       if (scriptable) runInPage(tab.id, "overlay.setVisible", true, { timeoutMs: 2000 }).catch(() => {});
     }
-    return { content: [{ type: "image", data, mimeType: mime }, { type: "text", text: `${note} ${tab.title} ${tab.url}` }] };
+    const fit = await fitImage(data, args.fullPage ? { maxEdge: 3000, maxPixels: 2_400_000, maxBytes: 600_000 } : {});
+    if (fit.scaled) note += ` Scaled to ${fit.width}x${fit.height} to keep it small; use a ref or selector for a close-up.`;
+    return { content: [{ type: "image", data: fit.data, mimeType: mime }, { type: "text", text: `${note} ${tab.title} ${tab.url}` }] };
   },
 
   async browser_wait_for(args) {

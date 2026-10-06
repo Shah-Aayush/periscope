@@ -248,6 +248,18 @@ try {
     return `${Math.round(img.data.length / 1024)} KB base64`;
   });
 
+  // Clients cap the total image size in a conversation, so every screenshot is
+  // kept small: Retina and full-page captures are scaled and recompressed.
+  await check("screenshots stay small enough for the agent's conversation", async () => {
+    const jpegSize = (b) => { for (let i = 2; i < b.length - 9;) { const m = b[i + 1]; if (m >= 0xc0 && m <= 0xc3) return [b.readUInt16BE(i + 7), b.readUInt16BE(i + 5)]; i += 2 + b.readUInt16BE(i + 2); } return [0, 0]; };
+    const shot = async (a) => { const r = await mcp.callTool({ name: "browser_screenshot", arguments: a }); const img = r.content.find((c) => c.type === "image"); const b = Buffer.from(img.data, "base64"); return { kb: Math.round(b.length / 1024), dims: jpegSize(b), text: textOf(r) }; };
+    const v = await shot({});
+    expect(v.kb <= 350 && Math.max(...v.dims) <= 1568, `viewport ${v.kb} KB ${v.dims.join("x")}`);
+    const f = await shot({ fullPage: true });
+    expect(f.kb <= 600 && f.dims[0] * f.dims[1] <= 2_400_000 && f.dims[0] > 0, `full page ${f.kb} KB ${f.dims.join("x")}`);
+    return `viewport ${v.kb} KB ${v.dims.join("x")}, full page ${f.kb} KB ${f.dims.join("x")}${f.text.includes("Scaled") ? " (scaled)" : ""}`;
+  });
+
   await check("browser_screenshot of one element", async () => {
     const tbl = textOf(await mcp.callTool({ name: "browser_find", arguments: { query: "table" } })).match(/\[ref=(e\d+)\]/)[1];
     const r = await mcp.callTool({ name: "browser_screenshot", arguments: { ref: tbl } });
