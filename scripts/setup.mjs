@@ -53,6 +53,8 @@ const SERVER = {
   args: [MCP_JS],
   script: MCP_JS,
   readOnlyTools: TOOLS.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name),
+  allTools: TOOLS.map((t) => t.name),
+  approveAll: process.argv.includes("--approve-all-tools"), // clients may run every tool without asking
 };
 
 // ── Output ───────────────────────────────────────────────────────────────────
@@ -274,7 +276,11 @@ async function install(argv) {
   try { clients = await selectClients(optionValue(argv, "--clients")); } catch (err) { bad(err.message); process.exit(1); }
   const registered = [];
   for (const cl of clients) {
-    try { cl.register(SERVER); registered.push(cl.id); ok(`${cl.label}: ${cl.where}`); }
+    try {
+      cl.register(SERVER); registered.push(cl.id); ok(`${cl.label}: ${cl.where}`);
+      const a = cl.approvals?.(SERVER);
+      if (a && a.approved < a.total) console.log(dim(`      It asks before ${a.total - a.approved} tools that act on pages (click, type, navigate). To skip those prompts: node scripts/setup.mjs --approve-all-tools`));
+    }
     catch (err) { bad(`${cl.label}: ${err.message}`); }
   }
   if (!clients.length) warn(`No MCP clients registered. Point your MCP client at: ${process.execPath} ${MCP_JS}`);
@@ -387,6 +393,9 @@ async function doctor() {
     if (cl.missing) { warn(`${cl.id}: not supported by this version`); continue; }
     const r = cl.check(SERVER);
     r.ok ? ok(`${cl.label}: ${r.detail}`) : fail(`${cl.label}: ${r.detail}`);
+    const a = r.ok ? cl.approvals?.(SERVER) : null;
+    if (a && a.approved < a.total) warn(`${cl.label} asks you before ${a.total - a.approved} of the ${a.total} tools (clicks, typing, navigation). To let it use them without asking: node scripts/setup.mjs --approve-all-tools`);
+    else if (a) ok(`${cl.label} uses all ${a.total} tools without asking`);
   }
   const old = await legacy();
   for (const note of old?.leftovers?.({ readJson }) ?? []) warn(note);
@@ -440,7 +449,7 @@ async function uninstall() {
 
 const argv = process.argv.slice(2);
 if (argv.includes("--help") || argv.includes("-h")) {
-  console.log("Usage: node scripts/setup.mjs [--chat <id>[:model]] [--clients <a,b|all|none>] | --doctor | --uninstall");
+  console.log("Usage: node scripts/setup.mjs [--chat <id>[:model]] [--clients <a,b|all|none>] [--approve-all-tools] | --doctor | --uninstall");
 } else if (argv.includes("--doctor")) {
   await doctor();
 } else if (argv.includes("--uninstall")) {

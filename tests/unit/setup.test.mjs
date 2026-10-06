@@ -44,3 +44,11 @@ test("Bob IDE: re-running setup keeps the user's own alwaysAllow and timeout", a
   assert.deepEqual(again.alwaysAllow, ["browser_status"]);
   assert.equal(again.timeout, 120);
 });
+
+test("Bob IDE: --approve-all-tools adds every tool and keeps the user's own entries", async () => {
+  const bob = (await import(pathToFileURL(path.join(REPO, "scripts", "clients", "bob-ide.mjs")))).default;
+  const server = { command: "node", args: ["/p/i.js"], readOnlyTools: ["browser_status"], allTools: ["browser_status", "browser_click"], approveAll: true };
+  assert.deepEqual(bob.entry(server, { alwaysAllow: ["browser_status", "other_tool"] }).alwaysAllow, ["browser_status", "other_tool", "browser_click"]);
+  assert.deepEqual(bob.entry(server, {}).alwaysAllow, ["browser_status", "browser_click"]);
+  assert.equal(typeof bob.approvals, "function");
+});

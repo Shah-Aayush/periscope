@@ -5,6 +5,7 @@
 - **The side panel answers much faster with CLIs that speak the Agent Client Protocol** (Bob Shell today). Periscope keeps one session open instead of starting the CLI for every question and every Act step: about 2 seconds per prompt instead of about 11 with Bob Shell 2.0.5. Each conversation and each Act task keeps its own session. Other CLIs, and Bob without ACP, work as before.
 - In those sessions Periscope rejects every request from the CLI to run a command or edit a file, so a web page cannot talk it into doing either.
 - Fixed "Nested session not allowed" when Chrome was started from a Bob Shell terminal.
+- `node scripts/setup.mjs --approve-all-tools` lets Bob IDE use every tool without asking (by default only read-only tools are pre-approved). `--doctor` says how many still ask.
 
 ## 5.3.2
 

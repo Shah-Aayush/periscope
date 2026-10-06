@@ -76,6 +76,7 @@ To choose for yourself:
 node scripts/setup.mjs --chat gemini                  # pick the panel chat CLI
 node scripts/setup.mjs --chat ollama:llama3.2         # fully local, with a model name
 node scripts/setup.mjs --clients claude-code,cursor   # only register these MCP clients
+node scripts/setup.mjs --approve-all-tools            # Bob IDE: run every tool without asking (default: read-only tools only)
 ```
 
 Prefer git? `git clone https://github.com/Shah-Aayush/periscope.git` instead of step 1, and `git pull` to update.
