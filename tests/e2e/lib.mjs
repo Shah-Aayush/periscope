@@ -98,14 +98,21 @@ function freePort() {
 
 const running = new Set();
 // Never leave a test Chrome behind, even when the run is interrupted.
-function stopAllNow() { for (const c of running) killTree(c.proc); }
+function stopAllNow() { for (const c of running) killTree(c); }
 process.once("exit", stopAllNow);
 for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(sig, () => { stopAllNow(); process.exit(130); });
 
-function killTree(proc) {
-  if (!proc?.pid) return;
-  if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(proc.pid), "/T", "/F"], { stdio: "ignore" });
-  else { try { proc.kill(); } catch {} }
+// A test Chrome left running keeps its helper on the shared test bridge, and
+// the next run's tool calls then go to that old browser.
+function killTree({ proc, profile }) {
+  if (process.platform !== "win32") { try { proc?.kill(); } catch {} return; }
+  if (proc?.pid) spawnSync("taskkill", ["/pid", String(proc.pid), "/T", "/F"], { stdio: "ignore" });
+  // Chrome can relaunch itself under a new process id, so also stop whatever
+  // runs with this run's own (unique, temporary) profile folder, and only that.
+  if (profile) {
+    const ps = `Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*${profile.replace(/'/g, "''")}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
+    spawnSync("powershell", ["-NoProfile", "-Command", ps], { stdio: "ignore" });
+  }
 }
 
 export async function launchChrome({ port, env = {}, headless = false } = {}) {
@@ -141,7 +148,7 @@ export async function launchChrome({ port, env = {}, headless = false } = {}) {
 export async function stopChrome(chrome) {
   if (!chrome) return;
   running.delete(chrome);
-  killTree(chrome.proc);
+  killTree(chrome);
   await sleep(800);
   try { fs.rmSync(chrome.profile, { recursive: true, force: true }); } catch {}
 }
