@@ -17,6 +17,8 @@
 //     before answering. $PERISCOPE_MOCK_STREAM_MS paces the streamed reply (default 12).
 //   - Act prompts whose USER UPDATES contain "MOCK_STEER_DONE": finish at once ("Steered").
 //   - "MOCK_PLAN:name" in an Act task: use fixtures/plan-name.json instead of $PERISCOPE_MOCK_PLAN.
+//   - An Act task containing "MOCK_FOLLOWUP": finish, saying whether the earlier goal and
+//     question (plan-askflow.json) reached the prompt, and the session turn.
 //   - "MOCK_TURNS": how many prompts this ACP session has had, and its id ("turns=2 session=s1").
 //   - "MOCK_TOOL": (ACP) ask the client's permission to run a shell command first, and
 //     report the answer ("permission=reject_once").
@@ -37,7 +39,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** The reply text for a prompt, and how long to think first. */
 async function answer(prompt, extra = {}) {
   let reply;
-  if (prompt.includes("Your JSON:") && process.env.PERISCOPE_MOCK_PLAN) {
+  const taskLine = prompt.match(/^TASK: (.*)$/m)?.[1] ?? "";
+  if (prompt.includes("Your JSON:") && taskLine.includes("MOCK_FOLLOWUP")) {
+    // A follow-up Act task: did the earlier goal and question reach the prompt?
+    const earlier = prompt.split("CONVERSATION SO FAR (earlier")[1]?.split("\nTASK:")[0] ?? "";
+    const remembered = /Refer Preet/.test(earlier) && /What is Preet's email\?/.test(earlier);
+    reply = JSON.stringify({ thought: "Continue the earlier task.", done: remembered ? `Continuing the referral with that email (session turn ${extra.turns ?? 1})` : "I have no earlier context" });
+  } else if (prompt.includes("Your JSON:") && process.env.PERISCOPE_MOCK_PLAN) {
     const named = prompt.match(/MOCK_PLAN:([\w-]+)/)?.[1]; // a task can pick fixtures/plan-<name>.json
     const plan = JSON.parse(fs.readFileSync(named ? new URL(`./plan-${named}.json`, import.meta.url) : process.env.PERISCOPE_MOCK_PLAN, "utf8"));
     const step = Number(prompt.match(/STEP: (\d+)/)?.[1] ?? 1);

@@ -10,6 +10,7 @@
 import { icon } from "./icons.js";
 import { renderMarkdown, escapeHtml as esc } from "./markdown.js";
 import { runAgent } from "./agent.js";
+import { FOLLOW_UP_RULE, formatConversation, conversationSection } from "./conversation.js";
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -400,8 +401,9 @@ function scrollDown() { const m = $("#messages"); m.scrollTop = m.scrollHeight; 
 
 /** Let the helper close the CLI session behind this conversation. */
 function endChatSession(th) {
-  if (th.chatKey) send({ type: "chat_end", session: th.chatKey });
+  for (const key of [th.chatKey, th.actKey]) if (key) send({ type: "chat_end", session: key });
   th.chatKey = null;
+  th.actKey = null;
 }
 
 function setBusy(th, controller, kind = null) {
@@ -563,9 +565,9 @@ async function pageContext(tab, logs, { audit = false } = {}) {
   return parts.join("\n\n");
 }
 
+/** Earlier turns of this tab's chat (everything before the current question and reply). */
 function conversationSoFar(th) {
-  const turns = th.messages.slice(0, -2).slice(-10).filter((m) => m.text);
-  return turns.map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.text.slice(0, 1500)}`).join("\n");
+  return formatConversation(th.messages.slice(0, -2));
 }
 
 async function runAsk(text, { audit = false, extraContext = "" } = {}, th = cur()) {
@@ -587,11 +589,12 @@ async function runAsk(text, { audit = false, extraContext = "" } = {}, th = cur(
       `You are ${state.profile.assistant === "Periscope" ? "an AI assistant" : state.profile.assistant}, helping the user in the Periscope side panel of their Chrome browser.`,
       "Answer from the page context below. Be concise and direct, use Markdown, and quote the page when it helps.",
       "If the answer is not on the page, say so and answer from general knowledge if you can.",
+      FOLLOW_UP_RULE,
       `The page is "${tab?.title ?? ""}" at ${tab?.url ?? ""}.`,
       "",
       ctx,
       extraContext ? `\n${extraContext}` : "",
-      history ? `\nCONVERSATION SO FAR:\n${history}` : "",
+      conversationSection(history),
       `\nUser: ${text}`,
       "Assistant:",
     ].join("\n");
@@ -620,7 +623,10 @@ async function runAsk(text, { audit = false, extraContext = "" } = {}, th = cur(
 
 async function runAct(task, th = cur()) {
   const controller = new AbortController();
-  const actKey = `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`; // one CLI session per task
+  // One CLI session for Act in this tab's chat, kept across tasks so follow-ups
+  // remember what was read and done ("New chat" starts a fresh one).
+  th.actKey ??= `act-${th.tabId}-${Date.now()}`;
+  const actKey = th.actKey;
   setBusy(th, controller, "act");
   const m = { role: "assistant", text: "", steps: [] };
   const el = addMessage(m, th);
@@ -670,6 +676,7 @@ async function runAct(task, th = cur()) {
     if (tabId == null) throw new Error("Open a web page first.");
     const result = await runAgent({
       task,
+      context: conversationSoFar(th),
       signal: controller.signal,
       confirmActions: !!state.settings.confirmActions,
       callTool: toolFor,
@@ -699,7 +706,6 @@ async function runAct(task, th = cur()) {
     render("");
   } finally {
     th.confirm?.(false); th.confirm = null;
-    send({ type: "chat_end", session: actKey });
     th.onSteer = null;
     // Sent too late for this task: run it as the next one.
     const late = th.steer.splice(0);

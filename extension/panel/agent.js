@@ -6,6 +6,8 @@
  * page outline with element refs, and answers with one JSON action.
  */
 
+import { FOLLOW_UP_RULE, conversationSection } from "./conversation.js";
+
 const ACTING = new Set([
   "browser_click", "browser_type", "browser_fill_form", "browser_select_option", "browser_press_key",
   "browser_drag", "browser_navigate", "browser_handle_dialog", "browser_tabs",
@@ -46,6 +48,8 @@ Tools (use refs like "e12" from the latest PAGE OUTLINE):
 Rules:
 - One action per reply. You will get a fresh outline after it.
 - USER UPDATES, when present, are messages the user sent while you worked. Follow them over the TASK.
+- ${FOLLOW_UP_RULE} The TASK is that newest message.
+- Work on your own. Use "ask" only when you cannot continue without the user: a value that is on no page you can reach, or an irreversible step the user did not ask for.
 - Only use refs that appear in the latest outline. If what you need is not there, scroll or use browser_find.
 - Never type passwords, card numbers or one-time codes, and never solve CAPTCHAs: use browser_handoff.
 - Before anything irreversible that the task did not clearly ask for (delete, pay, send, publish), use "ask".
@@ -78,6 +82,7 @@ const textOf = (r) => (r?.content ?? []).filter((c) => c.type === "text").map((c
 /**
  * @param {object} o
  * @param {string} o.task
+ * @param {string} [o.context]  earlier turns of this chat, for follow-up tasks
  * @param {(name:string,args:object)=>Promise<object>} o.callTool
  * @param {(prompt:string, signal:AbortSignal)=>Promise<string>} o.askChat
  * @param {(evt:object)=>void} o.onEvent      progress for the UI
@@ -86,7 +91,7 @@ const textOf = (r) => (r?.content ?? []).filter((c) => c.type === "text").map((c
  * @param {AbortSignal} o.signal
  * @param {()=>string[]} [o.takeSteer]  messages the user sent while the task runs (steering)
  */
-export async function runAgent({ task, callTool, askChat, onEvent, confirm, confirmActions, signal, takeSteer = () => [], maxSteps = 30 }) {
+export async function runAgent({ task, context = "", callTool, askChat, onEvent, confirm, confirmActions, signal, takeSteer = () => [], maxSteps = 30 }) {
   const history = [];
   const updates = []; // the user's steering messages, oldest first
   let lastResult = "";
@@ -111,6 +116,7 @@ export async function runAgent({ task, callTool, askChat, onEvent, confirm, conf
     const prompt = [
       SYSTEM,
       "",
+      conversationSection(context),
       `TASK: ${task}`,
       updates.length ? `USER UPDATES (sent while you worked; they change the task, follow the newest where they conflict):\n${updates.map((u) => `- ${u}`).join("\n")}` : "",
       `STEP: ${step} of ${maxSteps}`,

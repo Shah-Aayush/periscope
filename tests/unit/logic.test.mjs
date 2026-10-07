@@ -127,3 +127,23 @@ test("agent stops when the same action keeps giving the same result", async () =
   assert.match(res.error ?? "", /same thing 4 times/);
   assert.equal(clicks, 4);
 });
+
+test("a follow-up Act task sees the earlier conversation", async () => {
+  const mod = await import(pathToFileURL(path.join(REPO, "extension", "panel", "agent.js")));
+  const prompts = [];
+  const run = (context) => mod.runAgent({
+    task: "yes, view the details",
+    context,
+    signal: new AbortController().signal,
+    callTool: async () => ({ content: [{ type: "text", text: "- link \"Patel, Preet\" [ref=e3]" }] }),
+    askChat: async (p) => { prompts.push(p); return '{"thought":"ok","done":"Done."}'; },
+    onEvent: () => {},
+    confirm: async () => true,
+    confirmActions: false,
+  });
+  await run("User: Refer Preet for job 133096\nAssistant: I need Preet's email.");
+  await run("");
+  assert.match(prompts[0], /CONVERSATION SO FAR[\s\S]*Refer Preet for job 133096[\s\S]*TASK: yes, view the details/);
+  assert.ok(!prompts[1].includes("CONVERSATION SO FAR (earlier"), "no context section when there is no earlier chat");
+  assert.match(prompts[0], /newest message may be a short follow-up/, "the shared follow-up rule is in the Act prompt");
+});

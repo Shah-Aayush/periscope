@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Periscope",
   "short_name": "Periscope",
-  "version": "5.4.0",
+  "version": "5.4.1",
   "description": "Give your AI agent eyes and hands in your real browser: chat about any page, let it act for you, and let your coding agent test and debug your web app.",
   "minimum_chrome_version": "116",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlJGGKrNp9ziLNxUIZRB22GHeCKo6c7wnAjeSvrEbNxd4/kbjL52TaKWcAk8tiHe2+6Y83vwWdHgWWEzUvXvG1GQ3mpLxqsjjTeHoRFczDAUu8Ah0IaQvAM7Mi8SXDLPn9SFhNbjYMJHVY5qf/NCJWSligcxVEQZIMegv15yvuDg7MLz1TBlvl36KQJoYMU7ElTe0RTGkSSaNUZI151GM/Pf9T+uGK3vpsloCkN+VBZRpRtePNEKHbMqO7bnBsFr3w/v6PQtQ6PTJogMj5PCOhdXkDcfGdyR73QfQE4z+0TZtRPg2mccTNQzB5bjEEl9YTcd3Jwx9DuE8iiyRGJpZCwIDAQAB",

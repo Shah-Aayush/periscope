@@ -228,6 +228,22 @@ try {
     await waitFor(`document.querySelector("#context-title").textContent.includes("Acme")`, 5000);
   });
 
+  // A follow-up in Act ("here is the email", "yes, go on") continues the earlier
+  // goal, in the same CLI session, instead of starting from nothing.
+  if (!REAL) await check("Act follow-ups keep the earlier goal and session", async () => {
+    const lastAnswer = `return [...document.querySelectorAll(".thread:not([hidden]) .msg.assistant .body")].pop()?.innerText ?? ""`;
+    const idle = `!document.querySelector("#stop:not([hidden])")`;
+    await pv(`document.querySelector("#new-chat").click(); document.querySelector('[data-mode="act"]').click();
+      const i = document.querySelector("#input"); i.value = "MOCK_PLAN:askflow Refer Preet for job 133096"; document.querySelector("#send").click();`);
+    await waitFor(`${idle} && (${lastAnswer.replace("return ", "")}).includes("What is Preet")`, 20000);
+    await pv(`const i = document.querySelector("#input"); i.value = "MOCK_FOLLOWUP preet@example.com"; document.querySelector("#send").click();`);
+    await waitFor(`${idle} && document.querySelectorAll(".thread:not([hidden]) .msg.assistant").length >= 2 && !(${lastAnswer.replace("return ", "")}).includes("What is Preet")`, 20000);
+    const last = await pv(lastAnswer);
+    expect(last.includes("Continuing the referral"), `the follow-up lost the earlier goal: ${last.slice(0, 200)}`);
+    const turn = Number(last.match(/session turn (\d+)/)?.[1] ?? 0);
+    expect(turn >= 2, `the follow-up ran in a fresh CLI session: ${last.slice(0, 200)}`);
+  });
+
   await check("Settings drawer shows connection and access", async () => {
     await pv(`document.querySelector("#open-settings").click()`);
     await sleep(300);

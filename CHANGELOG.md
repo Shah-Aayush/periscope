@@ -1,5 +1,10 @@
 # Changelog
 
+## 5.4.1
+
+- **Follow-ups keep the goal.** In Act, every message used to start a new task with no memory, so a reply like "yes, view details" reached the agent on its own. Ask and Act now both see the whole conversation in the tab, including what Act did, and Act keeps one CLI session per tab, so the agent remembers the pages it read. New chat starts fresh.
+- The agent is told to keep working toward the goal you set and to ask only when it truly cannot continue.
+
 ## 5.4.0
 
 - **The side panel answers much faster with CLIs that speak the Agent Client Protocol** (Bob Shell today). Periscope keeps one session open instead of starting the CLI for every question and every Act step: about 2 seconds per prompt instead of about 11 with Bob Shell 2.0.5. Each conversation and each Act task keeps its own session. Other CLIs, and Bob without ACP, work as before.
