@@ -2,8 +2,8 @@
 
 ## 5.4.1
 
-- **Follow-ups keep the goal.** In Act, every message used to start a new task with no memory, so a reply like "yes, view details" reached the agent on its own. Ask and Act now both see the whole conversation in the tab, including what Act did, and Act keeps one CLI session per tab, so the agent remembers the pages it read. New chat starts fresh.
-- The agent is told to keep working toward the goal you set and to ask only when it truly cannot continue.
+- **Follow-ups continue the task.** A short reply such as "yes, go ahead", or the answer to a question the agent asked, now carries on with the task you started, in both Ask and Act. The agent sees the whole conversation in the tab, including the steps Act took, and keeps one CLI session per tab, so it remembers pages it has already read. New chat starts fresh.
+- **Fewer interruptions.** The agent keeps working toward your goal and asks only when it needs something from you.
 
 ## 5.4.0
 
