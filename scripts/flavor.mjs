@@ -39,15 +39,34 @@ function globToRegex(glob) {
   return new RegExp(`^${re}$`);
 }
 
-/**
- * Files git knows about, as forward-slash paths. committedOnly leaves out
- * untracked files, so scratch files in the source never reach a flavor.
- */
-function gitFiles(dir, { committedOnly = false } = {}) {
-  const args = committedOnly ? ["ls-files", "--cached", "-z"] : ["ls-files", "--cached", "--others", "--exclude-standard", "-z"];
-  const r = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
+/** Files git knows about in a working tree (tracked and untracked, not ignored), as forward-slash paths. */
+function gitFiles(dir) {
+  const r = spawnSync("git", ["-C", dir, "ls-files", "--cached", "--others", "--exclude-standard", "-z"], { encoding: "utf8" });
   if (r.status !== 0) die(`git ls-files failed in ${dir}: ${r.stderr}`);
   return r.stdout.split("\0").filter(Boolean).filter((f) => fs.existsSync(path.join(dir, f)));
+}
+
+/**
+ * The source as committed at HEAD: { path: mode }. A flavor is built from
+ * this, never from the working tree, so unfinished edits (even to tracked
+ * files) cannot reach it.
+ */
+function committedTree(dir) {
+  const r = spawnSync("git", ["-C", dir, "ls-tree", "-r", "-z", "HEAD"], { encoding: "utf8" });
+  if (r.status !== 0) die(`git ls-tree failed in ${dir}: ${r.stderr}`);
+  const tree = {};
+  for (const entry of r.stdout.split("\0").filter(Boolean)) {
+    const m = entry.match(/^(\d+) blob \S+\t(.+)$/);
+    if (m) tree[m[2]] = m[1];
+  }
+  return tree;
+}
+
+function committedContent(dir, file) {
+  // --filters: line endings and other .gitattributes conversions, as a checkout would write the file.
+  const r = spawnSync("git", ["-C", dir, "cat-file", "--filters", `HEAD:${file}`], { maxBuffer: 1 << 28 });
+  if (r.status !== 0) die(`git cat-file HEAD:${file} failed: ${r.stderr}`);
+  return r.stdout;
 }
 
 function walk(dir, base = dir) {
@@ -100,10 +119,14 @@ function build(name, out) {
   // Remove the flavor's current files, then write the new tree.
   for (const f of gitFiles(out)) fs.rmSync(path.join(out, f), { force: true });
   let n = 0;
-  for (const f of gitFiles(REPO, { committedOnly: true })) {
+  const tree = committedTree(REPO);
+  for (const f of Object.keys(tree)) {
     if (isRemoved(fl, f) || fl.overlay.includes(f)) continue;
-    copy(path.join(REPO, f), path.join(out, f)); n++;
+    fs.mkdirSync(path.dirname(path.join(out, f)), { recursive: true });
+    fs.writeFileSync(path.join(out, f), committedContent(REPO, f)); n++;
   }
+  const pending = spawnSync("git", ["-C", REPO, "status", "--porcelain"], { encoding: "utf8" }).stdout.trim();
+  if (pending) console.log("note: this repo has uncommitted changes; the flavor gets the last commit only");
   for (const f of fl.overlay) { copy(path.join(fl.overlayDir, f), path.join(out, f)); n++; }
 
   const mPath = path.join(out, "extension", "manifest.json");
@@ -122,13 +145,11 @@ function build(name, out) {
   };
   prune(out);
 
-  // Windows checkouts do not carry the executable bit; copy it from git's index.
-  const modes = spawnSync("git", ["-C", REPO, "ls-files", "-s"], { encoding: "utf8" }).stdout.split("\n");
-  for (const line of modes) {
-    const m = line.match(/^100755 \S+ \d\t(.+)$/);
-    if (!m || isRemoved(fl, m[1]) || !fs.existsSync(path.join(out, m[1]))) continue;
-    spawnSync("git", ["-C", out, "add", "--", m[1]]);
-    spawnSync("git", ["-C", out, "update-index", "--chmod=+x", "--", m[1]]);
+  // Windows checkouts do not carry the executable bit; copy it from the commit.
+  for (const [f, mode] of Object.entries(tree)) {
+    if (mode !== "100755" || isRemoved(fl, f) || !fs.existsSync(path.join(out, f))) continue;
+    spawnSync("git", ["-C", out, "add", "--", f]);
+    spawnSync("git", ["-C", out, "update-index", "--chmod=+x", "--", f]);
   }
 
   console.log(`wrote ${n} files to ${out}`);
