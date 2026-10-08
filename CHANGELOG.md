@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.7.0
+
+- **Act step limit in Settings.** Act used to stop after 60 steps. You can now set the limit yourself, from 1 to 1000, or 0 for no limit, for long tasks. Act still stops on its own if it keeps repeating the same step.
+
 ## 5.6.0
 
 - **Chat history.** Conversations are kept in this browser, through closed tabs and Chrome restarts. The new History button lists past chats with the page and time, with search; open one to continue it where you left off, or delete it. Settings has "Keep chat history" (on by default) and "Clear history".

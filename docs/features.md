@@ -47,6 +47,7 @@ Everything Periscope does, with a one-line way to show it. Use it as a checklist
 - **The agent does not type passwords, card numbers or codes**, and does not solve CAPTCHAs; it hands those to you.
 - **Side panel sessions cannot run commands**: Periscope rejects the chat CLI's requests to run commands or edit files.
 - **Loop guard**: Act stops and says so if the same step keeps giving the same result.
+- **Step limit**: one Act task takes at most 60 steps by default. Change it in Settings ("Act step limit"), or set 0 for no limit; the loop guard still applies.
 - **Everything stays local**: the MCP connection is a local socket only your account can open.
 
 ## Speed

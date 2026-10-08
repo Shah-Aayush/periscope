@@ -759,6 +759,7 @@ async function runAct(task, th = cur()) {
       remember: memory.add,
       signal: controller.signal,
       confirmActions: !!state.settings.confirmActions,
+      maxSteps: state.settings.maxSteps ?? 60,
       callTool: toolFor,
       askChat: (prompt, signal) => askChat(prompt, { signal, session: actKey }),
       takeSteer,
@@ -1093,6 +1094,7 @@ function renderSettings() {
   $("#set-group-only").checked = !!s.groupOnly;
   $("#set-window-chat").checked = s.chatScope === "window";
   $("#set-history").checked = s.keepHistory !== false;
+  if (document.activeElement !== $("#set-steps")) $("#set-steps").value = String(s.maxSteps ?? 60);
   renderMemory();
   renderHistory();
   $("#blocked-list").innerHTML = (s.blockedSites ?? []).map((h) => `<li>${esc(h)}<button type="button" data-unblock="${esc(h)}" aria-label="Unblock ${esc(h)}">${icon("close", 12)}</button></li>`).join("");
@@ -1126,6 +1128,12 @@ $("#set-group").addEventListener("change", (e) => saveSetting({ groupTabs: e.tar
 $("#set-group-only").addEventListener("change", (e) => saveSetting({ groupOnly: e.target.checked }));
 $("#set-window-chat").addEventListener("change", (e) => saveSetting({ chatScope: e.target.checked ? "window" : "tab" }));
 $("#set-history").addEventListener("change", (e) => saveSetting({ keepHistory: e.target.checked }));
+$("#set-steps").addEventListener("change", (e) => {
+  const n = Math.round(Number(e.target.value));
+  const maxSteps = Number.isFinite(n) ? Math.min(Math.max(n, 0), 1000) : 60;
+  e.target.value = String(maxSteps);
+  saveSetting({ maxSteps });
+});
 $("#history-clear").addEventListener("click", () => {
   forgetConversations();
   history.clear();

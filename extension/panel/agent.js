@@ -100,6 +100,8 @@ const textOf = (r) => (r?.content ?? []).filter((c) => c.type === "text").map((c
  * @param {(text:string)=>Promise<boolean>} [o.remember]  saves a fact the model asked to keep; false when it was refused
  */
 export async function runAgent({ task, context = "", memory = [], remember = async () => false, callTool, askChat, onEvent, confirm, confirmActions, signal, takeSteer = () => [], maxSteps = 60 }) {
+  // 0 (or anything not a positive number) means no step limit; the repeat guard below still stops loops.
+  const limit = Number(maxSteps) > 0 ? Math.floor(Number(maxSteps)) : Infinity;
   const history = [];
   const updates = []; // the user's steering messages, oldest first
   let lastResult = "";
@@ -113,7 +115,7 @@ export async function runAgent({ task, context = "", memory = [], remember = asy
     return fresh.length > 0;
   };
 
-  for (let step = 1; step <= maxSteps; step++) {
+  for (let step = 1; step <= limit; step++) {
     if (signal.aborted) return { stopped: true };
     pullSteer();
 
@@ -129,7 +131,7 @@ export async function runAgent({ task, context = "", memory = [], remember = asy
       conversationSection(context, memory),
       `TASK: ${task}`,
       updates.length ? `USER UPDATES (sent while you worked; they change the task, follow the newest where they conflict):\n${updates.map((u) => `- ${u}`).join("\n")}` : "",
-      `STEP: ${step} of ${maxSteps}`,
+      limit === Infinity ? `STEP: ${step}` : `STEP: ${step} of ${limit}`,
       history.length ? `DONE SO FAR:\n${history.slice(-12).map((h, i) => `${history.length - Math.min(12, history.length) + i + 1}. ${h}`).join("\n")}` : "DONE SO FAR: nothing yet",
       lastResult ? `LAST RESULT: ${lastResult}` : "",
       repeats >= 2 ? "WARNING: you repeated the same action several times without progress. Try something different." : "",
@@ -200,7 +202,7 @@ export async function runAgent({ task, context = "", memory = [], remember = asy
       return { error: `I did the same thing ${repeats + 1} times ("${rtext.split("\n")[0].slice(0, 120)}") without getting further, so I stopped. The page may be waiting for you (a sign-in or a pop-up), or the next step is somewhere I cannot see.` };
     }
   }
-  return { error: `Stopped after ${maxSteps} steps without finishing.` };
+  return { error: `Stopped after ${limit} steps without finishing. You can raise the step limit in Settings.` };
 }
 
 export { ACTING };

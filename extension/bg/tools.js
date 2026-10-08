@@ -29,6 +29,7 @@ const DEFAULT_SETTINGS = {
   groupOnly: false, // agents may only use tabs in that group (the user drags tabs in to share them)
   chatScope: "tab", // panel conversations: "tab" (one per tab) | "window" (one for all tabs in the window)
   keepHistory: true, // panel saves conversations to chat history (Settings)
+  maxSteps: 60, // most steps one Act task may take; 0 = no limit
 };
 
 let workingTabId = null;

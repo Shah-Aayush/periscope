@@ -365,6 +365,23 @@ try {
     }
   });
 
+  if (!REAL) await check("Settings: the Act step limit is saved, clamped, and 0 means no limit", async () => {
+    const saved = `(await chrome.storage.local.get("periscopeSettings")).periscopeSettings?.maxSteps`;
+    const setSteps = (v) => pv(`const f = document.querySelector("#set-steps"); f.value = ${JSON.stringify(v)}; f.dispatchEvent(new Event("change", { bubbles: true }))`);
+    try {
+      await pv(`document.querySelector("#open-settings").click()`);
+      await waitFor(`document.querySelector("#set-steps").value === "60"`, 3000);
+      await setSteps("0");
+      await waitFor(`${saved} === 0`, 3000);
+      await setSteps("5000");
+      await waitFor(`${saved} === 1000 && document.querySelector("#set-steps").value === "1000"`, 3000);
+    } finally {
+      await setSteps("60");
+      await waitFor(`${saved} === 60`, 3000);
+      await pv(`document.querySelector("#close-settings").click()`);
+    }
+  });
+
   await check("Settings drawer shows connection and access", async () => {
     await pv(`document.querySelector("#open-settings").click()`);
     await sleep(300);

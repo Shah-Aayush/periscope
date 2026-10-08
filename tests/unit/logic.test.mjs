@@ -219,6 +219,34 @@ test("a remember action the store refuses is reported to the model", async () =>
   assert.match(prompts[1], /Not remembered \(empty or looks like a secret\)/);
 });
 
+test("Act honours the step limit, and 0 means no limit", async () => {
+  const mod = await import(pathToFileURL(path.join(REPO, "extension", "panel", "agent.js")));
+  // Each step clicks a different ref and gets a different result, so the repeat guard never fires.
+  const run = (maxSteps, doneAt) => {
+    const prompts = [];
+    let n = 0;
+    return mod.runAgent({
+      task: "t",
+      maxSteps,
+      signal: new AbortController().signal,
+      callTool: async (name, args) => ({ content: [{ type: "text", text: name === "browser_click" ? `clicked ${args.ref}` : "- button [ref=e1]" }] }),
+      askChat: async (p) => { prompts.push(p); n++; return n >= doneAt ? '{"done":"finished"}' : `{"tool":"browser_click","args":{"ref":"e${n}"}}`; },
+      onEvent: () => {},
+      confirm: async () => true,
+      confirmActions: false,
+    }).then((res) => ({ res, prompts }));
+  };
+  const capped = await run(3, 99);
+  assert.match(capped.res.error, /Stopped after 3 steps/);
+  assert.equal(capped.prompts.length, 3);
+  assert.match(capped.prompts[0], /STEP: 1 of 3/);
+
+  const open = await run(0, 75);
+  assert.equal(open.res.done, "finished");
+  assert.equal(open.prompts.length, 75);
+  assert.match(open.prompts[70], /STEP: 71\n/);
+});
+
 test("saved memory is part of the Act prompt", async () => {
   const mod = await import(pathToFileURL(path.join(REPO, "extension", "panel", "agent.js")));
   const prompts = [];

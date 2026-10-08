@@ -349,6 +349,9 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
 .inline-form { display: flex; gap: 8px; flex-wrap: wrap; }
 .inline-form input { flex: 1; min-width: 140px; height: 32px; padding: 0 12px; border: 0; border-bottom: 1px solid var(--border-strong); background: var(--field); color: var(--text-primary); font: inherit; }
 .inline-form input:focus { outline: 2px solid var(--focus); outline-offset: -2px; }
+.number-field { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 12px 0 4px; }
+.number-field input { width: 84px; height: 32px; padding: 0 12px; border: 0; border-bottom: 1px solid var(--border-strong); background: var(--field); color: var(--text-primary); font: inherit; }
+.number-field input:focus { outline: 2px solid var(--focus); outline-offset: -2px; }
 .history-note { margin: 8px 0 0; }
 .history { list-style: none; margin: 0; padding: 0; }
 .history li { display: flex; align-items: center; border-bottom: 1px solid var(--border-subtle); }
