@@ -44,7 +44,8 @@ class AcpClient {
   start() {
     if (this.ready) return this.ready;
     const { bin, args, env, cwd, shell } = this.o;
-    this.child = spawn(shell ? `"${bin}"` : bin, args, { cwd, env, shell, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    // With shell (Windows .cmd shims) the flags go in the command line itself.
+    this.child = spawn(shell ? [`"${bin}"`, ...args].join(" ") : bin, shell ? [] : args, { cwd, env, shell, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     let buf = "";
     let stderr = "";
     this.child.stdout.on("data", (d) => {
@@ -149,9 +150,13 @@ class AcpClient {
 
   /**
    * Send one prompt. handlers: onChunk(text), onDone(), onError(err).
+   * fullText, when given, is sent instead of text if this conversation has no
+   * session yet (new, ended, cancelled, or the CLI restarted): text may then
+   * rely on earlier turns the new session never saw.
    * Returns { cancel() }.
    */
-  prompt(key, text, handlers) {
+  prompt(key, text, handlers, fullText = null) {
+    if (fullText && (!key || !this.named.has(key))) text = fullText;
     let sessionId = null;
     let cancelled = false;
     let thinking = false;

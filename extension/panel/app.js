@@ -83,7 +83,7 @@ function callTool(name, args = {}, owner = null) {
   });
 }
 
-function askChat(prompt, { signal, onChunk, onStatus, session } = {}) {
+function askChat(prompt, { signal, onChunk, onStatus, session, fullPrompt } = {}) {
   return new Promise((resolve, reject) => {
     const id = `c${++rpcSeq}`;
     let text = "";
@@ -98,7 +98,7 @@ function askChat(prompt, { signal, onChunk, onStatus, session } = {}) {
       pending.delete(id);
       reject(new DOMException("Stopped", "AbortError"));
     }, { once: true });
-    send({ type: "chat", id, prompt, session });
+    send({ type: "chat", id, prompt, session, ...(fullPrompt ? { fullPrompt } : {}) });
   });
 }
 
@@ -622,6 +622,13 @@ function finishRun(th, controller) {
   if (!controller.signal.aborted || th.skipToQueue) { th.skipToQueue = false; drain(th); }
 }
 
+/** "5.10.1" >= "5.9.0", by number. */
+function versionAtLeast(v, min) {
+  const a = String(v ?? "").split(".").map(Number), b = min.split(".").map(Number);
+  for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== b[i]) return (a[i] || 0) > b[i]; }
+  return true;
+}
+
 const newConvoId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 
 // Conversations survive closing and reopening the panel (session storage, open
@@ -629,7 +636,7 @@ const newConvoId = () => `${Date.now().toString(36)}${Math.random().toString(36)
 function persist() {
   const all = {};
   for (const th of [...new Set(state.threads.values())].slice(-20)) {
-    if (th.messages.length) all[th.key] = { id: th.convoId, created: th.convoCreated, taskId: th.taskId, page: th.page, messages: th.messages.slice(-40).map((m) => ({ role: m.role, text: m.text, steps: m.steps })) };
+    if (th.messages.length) all[th.key] = { id: th.convoId, created: th.convoCreated, taskId: th.taskId, title: th.title, page: th.page, messages: th.messages.slice(-40).map((m) => ({ role: m.role, text: m.text, steps: m.steps })) };
   }
   chrome.storage.session.set({ periscopeThreads: all }).catch(() => {});
   scheduleHistory();
@@ -676,6 +683,7 @@ async function restore() {
     if (!alive) state.closedTabs.add(key);
     if (!Array.isArray(saved) && saved.id) { th.convoId = saved.id; th.convoCreated = saved.created ?? null; } // keep writing to the same history entry
     if (saved?.taskId) th.taskId = saved.taskId;
+    if (saved?.title) th.title = saved.title;
     if (saved?.page) th.page = saved.page;
     for (const m of msgs) {
       const el = addMessage({ ...m }, th);
@@ -718,6 +726,7 @@ $("#new-chat").addEventListener("click", () => {
   if (ownerKey(th)) send({ type: "task_release", owner: ownerKey(th), tabId: state.tab?.id ?? null });
   th.taskId = null;
   th.agentTab = null;
+  th.title = null;
   th.queue = [];
   endChatSession(th); // a new chat starts a new CLI session
   th.busy?.abort();
@@ -839,7 +848,7 @@ async function runAct(task, th = cur()) {
   // One CLI session for Act in this conversation, kept across tasks so follow-ups
   // remember what was read and done ("New chat" starts a fresh one).
   th.actKey ??= `act-${th.key}-${Date.now()}`;
-  const actKey = th.actKey;
+  let actKey = th.actKey;
   setBusy(th, controller, "act");
   const m = { role: "assistant", text: "", steps: [] };
   const el = addMessage(m, th);
@@ -905,7 +914,11 @@ async function runAct(task, th = cur()) {
       confirmActions: !!state.settings.confirmActions,
       maxSteps: state.settings.maxSteps ?? 60,
       callTool: toolFor,
-      askChat: (prompt, signal) => askChat(prompt, { signal, session: actKey }),
+      askChat: (prompt, signal, fullPrompt) => askChat(prompt, { signal, session: actKey, fullPrompt }),
+      wantTitle: fresh,
+      resetSession: () => { send({ type: "chat_end", session: actKey }); th.actKey = actKey = `act-${th.key}-${Date.now()}`; },
+      // Short prompts after the first step need a helper that falls back to the full one when the session is new.
+      continuation: versionAtLeast(state.native.host?.hostVersion, "5.9.0"),
       takeSteer,
       confirm: (s) => new Promise((resolve) => {
         taskUpdate(th, { status: "waiting" });
@@ -913,6 +926,7 @@ async function runAct(task, th = cur()) {
         render(`<div class="confirm"><p>${esc(state.profile.assistant)} wants to <strong>${esc(describeAction(s.tool, s.args))}</strong>.${s.thought ? ` ${esc(s.thought)}` : ""}</p><div class="row-actions"><button type="button" class="btn-primary sm" data-confirm="yes">Allow</button><button type="button" class="btn-secondary sm" data-confirm="no">Stop</button></div></div>`);
       }),
       onEvent: (e) => {
+        if (e.kind === "title") { th.title = e.title; taskUpdate(th, { title: e.title }); persist(); }
         if (e.kind === "thinking") { render(`<span class="thinking"><span class="loader"></span><span>Step ${e.step}: deciding what to do</span></span>`); }
         if (e.kind === "act") { m.steps.push({ status: "running", title: describeAction(e.tool, e.args), why: e.thought }); render(""); }
         if (e.kind === "remember") { m.steps.push(e.ok ? { status: "ok", title: `Remembered: ${e.text.slice(0, 140)}` } : { status: "fail", title: "Did not save to memory", result: "It was empty or looked like a secret." }); render(""); }
@@ -1201,6 +1215,7 @@ async function openConversation(id) {
   th.el.innerHTML = "";
   th.convoId = entry.id;
   th.convoCreated = entry.createdAt;
+  th.title = entry.title || null;
   for (const m of entry.messages) {
     const steps = m.steps?.map((s) => (s.status === "running" ? { ...s, status: "fail" } : s)); // it was cut off
     const msg = steps ? { ...m, steps } : { ...m };

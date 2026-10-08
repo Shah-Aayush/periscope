@@ -247,6 +247,181 @@ test("Act honours the step limit, and 0 means no limit", async () => {
   assert.match(open.prompts[70], /STEP: 71\n/);
 });
 
+test("Act runs a list of actions from one reply, in order, as one step", async () => {
+  const mod = await import(pathToFileURL(path.join(REPO, "extension", "panel", "agent.js")));
+  const calls = [];
+  const prompts = [];
+  const replies = [
+    JSON.stringify({ thought: "fill and submit", actions: [
+      { tool: "browser_type", args: { ref: "e1", text: "Ada" } },
+      { tool: "browser_type", args: { ref: "e2", text: "ada@example.com" } },
+      { tool: "browser_click", args: { ref: "e3" } },
+    ] }),
+    '{"done":"sent"}',
+  ];
+  let n = 0;
+  const res = await mod.runAgent({
+    task: "t",
+    signal: new AbortController().signal,
+    callTool: async (name, args) => { if (name !== "browser_snapshot" && name !== "browser_tabs") calls.push(`${name} ${args.ref}`); return { content: [{ type: "text", text: name === "browser_click" ? "Clicked." : "Typed." }] }; },
+    askChat: async (p) => { prompts.push(p); return replies[n++]; },
+    onEvent: () => {},
+    confirm: async () => true,
+    confirmActions: false,
+  });
+  assert.equal(res.done, "sent");
+  assert.deepEqual(calls, ["browser_type e1", "browser_type e2", "browser_click e3"]);
+  assert.equal(prompts.length, 2, "one decision for the whole list");
+  assert.match(prompts[1], /STEP: 2 of/);
+  assert.match(prompts[1], /LAST RESULT: 1\. Typed\.\n2\. Typed\.\n3\. Clicked\./);
+});
+
+test("an action list stops when an action fails or the page changes", async () => {
+  const mod = await import(pathToFileURL(path.join(REPO, "extension", "panel", "agent.js")));
+  const run = async (results) => {
+    const calls = [];
+    const prompts = [];
+    const replies = [JSON.stringify({ actions: [
+      { tool: "browser_click", args: { ref: "e1" } },
+      { tool: "browser_click", args: { ref: "e2" } },
+      { tool: "browser_click", args: { ref: "e3" } },
+    ] }), '{"done":"ok"}'];
+    let n = 0;
+    await mod.runAgent({
+      task: "t",
+      signal: new AbortController().signal,
+      callTool: async (name, args) => {
+        if (name !== "browser_click") return { content: [{ type: "text", text: "- button [ref=e1]" }] };
+        calls.push(args.ref);
+        return results[args.ref] ?? { content: [{ type: "text", text: "Clicked." }] };
+      },
+      askChat: async (p) => { prompts.push(p); return replies[n++]; },
+      onEvent: () => {},
+      confirm: async () => true,
+      confirmActions: false,
+    });
+    return { calls, prompt: prompts[1] };
+  };
+  const failed = await run({ e1: { content: [{ type: "text", text: "Button is disabled." }], isError: true } });
+  assert.deepEqual(failed.calls, ["e1"]);
+  assert.match(failed.prompt, /1\. ERROR: Button is disabled\.\n\(2 more actions were skipped because an action failed/);
+  const moved = await run({ e2: { content: [{ type: "text", text: "Clicked. Page is now \"Next\" https://x.test/next. Refs from before are no longer valid; take a new snapshot." }] } });
+  assert.deepEqual(moved.calls, ["e1", "e2"]);
+  assert.match(moved.prompt, /\(1 more action was skipped because the page changed/);
+});
+
+test("in a kept session, later steps leave out the fixed rules but keep the task, with the full prompt as fallback", async () => {
+  const mod = await import(pathToFileURL(path.join(REPO, "extension", "panel", "agent.js")));
+  const sent = [];
+  let n = 0;
+  await mod.runAgent({
+    task: "Book the room",
+    memory: [{ id: "a", text: "Room 4 is quiet", ts: 1 }],
+    continuation: true,
+    maxSteps: 0,
+    signal: new AbortController().signal,
+    callTool: async (name, args) => ({ content: [{ type: "text", text: name === "browser_click" ? `clicked ${args.ref}` : "- button [ref=e1]" }] }),
+    askChat: async (prompt, _signal, full) => { sent.push({ prompt, full }); n++; return n >= 10 ? '{"done":"ok"}' : `{"tool":"browser_click","args":{"ref":"e${n}"}}`; },
+    onEvent: () => {},
+    confirm: async () => true,
+    confirmActions: false,
+  });
+  const rules = /Actions Periscope can perform/;
+  assert.match(sent[0].prompt, rules);
+  assert.equal(sent[0].full, undefined, "the first step sends everything");
+  for (const i of [1, 2, 7]) {
+    assert.doesNotMatch(sent[i].prompt, rules);
+    assert.doesNotMatch(sent[i].prompt, /Room 4 is quiet/);
+    assert.match(sent[i].prompt, /TASK: Book the room/);
+    assert.match(sent[i].prompt, /DONE SO FAR:/);
+    assert.match(sent[i].prompt, /PAGE OUTLINE:/);
+    assert.match(sent[i].full, rules);
+    assert.match(sent[i].full, /Room 4 is quiet/);
+  }
+  assert.match(sent[8].prompt, rules, "step 9 sends everything again");
+  assert.equal(sent[8].full, undefined);
+});
+
+test("without a kept session every step sends the full prompt", async () => {
+  const mod = await import(pathToFileURL(path.join(REPO, "extension", "panel", "agent.js")));
+  const sent = [];
+  let n = 0;
+  await mod.runAgent({
+    task: "t",
+    signal: new AbortController().signal,
+    callTool: async (name, args) => ({ content: [{ type: "text", text: name === "browser_click" ? `clicked ${args.ref}` : "- button [ref=e1]" }] }),
+    askChat: async (prompt, _signal, full) => { sent.push({ prompt, full }); n++; return n >= 3 ? '{"done":"ok"}' : `{"tool":"browser_click","args":{"ref":"e${n}"}}`; },
+    onEvent: () => {},
+    confirm: async () => true,
+    confirmActions: false,
+  });
+  assert.ok(sent.every((s) => /Actions Periscope can perform/.test(s.prompt) && s.full === undefined));
+});
+
+test("a model that says it has no browser tools is told how it works, then tried in a fresh session", async () => {
+  const mod = await import(pathToFileURL(path.join(REPO, "extension", "panel", "agent.js")));
+  const refusal = "I need to be transparent with you: I am Bob, a software engineering AI assistant. I do not have browser automation tools.";
+  const prompts = [];
+  let resets = 0;
+  const res = await mod.runAgent({
+    task: "Open the form",
+    signal: new AbortController().signal,
+    callTool: async () => ({ content: [{ type: "text", text: "- button [ref=e3]" }] }),
+    // The session keeps refusing until it is replaced.
+    askChat: async (p) => { prompts.push(p); return resets ? '{"done":"opened"}' : refusal; },
+    resetSession: () => { resets++; },
+    onEvent: () => {},
+    confirm: async () => true,
+    confirmActions: false,
+  });
+  assert.equal(res.done, "opened");
+  assert.equal(resets, 1);
+  assert.match(prompts[0], /Periscope performs every action itself/);
+  assert.match(prompts[1], /You do not need browser tools: Periscope performs the action you write/);
+  assert.match(prompts[2], /Actions Periscope can perform/);
+});
+
+test("a new task asks the model for a short title with its first reply, once", async () => {
+  const mod = await import(pathToFileURL(path.join(REPO, "extension", "panel", "agent.js")));
+  const prompts = [];
+  const events = [];
+  const replies = [
+    JSON.stringify({ title: '"Security VPN ticket for the whole floor team."', tool: "browser_click", args: { ref: "e1" } }),
+    JSON.stringify({ title: "Something else", done: "ok" }),
+  ];
+  let n = 0;
+  await mod.runAgent({
+    task: "Create a high priority ticket for Grace Hopper about the VPN",
+    wantTitle: true,
+    signal: new AbortController().signal,
+    callTool: async () => ({ content: [{ type: "text", text: "ok" }] }),
+    askChat: async (p) => { prompts.push(p); return replies[n++]; },
+    onEvent: (e) => events.push(e),
+    confirm: async () => true,
+    confirmActions: false,
+  });
+  assert.match(prompts[0], /NAME THIS TASK/);
+  assert.doesNotMatch(prompts[1], /NAME THIS TASK/);
+  assert.deepEqual(events.filter((e) => e.kind === "title").map((e) => e.title), ["Security VPN ticket"]);
+  assert.equal(mod.cleanTitle("  Compare laptop prices.  "), "Compare laptop prices");
+  assert.equal(mod.cleanTitle(""), "");
+});
+
+test("a follow-up task keeps its name (no title requested)", async () => {
+  const mod = await import(pathToFileURL(path.join(REPO, "extension", "panel", "agent.js")));
+  const prompts = [];
+  await mod.runAgent({
+    task: "yes, go ahead",
+    signal: new AbortController().signal,
+    callTool: async () => ({ content: [{ type: "text", text: "ok" }] }),
+    askChat: async (p) => { prompts.push(p); return '{"done":"ok"}'; },
+    onEvent: () => {},
+    confirm: async () => true,
+    confirmActions: false,
+  });
+  assert.doesNotMatch(prompts[0], /NAME THIS TASK/);
+});
+
 test("saved memory is part of the Act prompt", async () => {
   const mod = await import(pathToFileURL(path.join(REPO, "extension", "panel", "agent.js")));
   const prompts = [];

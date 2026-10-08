@@ -98,7 +98,7 @@ if (!acp) {
     out({ type: "message", role: "assistant", content: "<thinking>planning the answer</thinking>", delta: true });
     for (const piece of reply.match(/[\s\S]{1,12}/g) ?? []) {
       out({ type: "message", role: "assistant", content: piece, delta: true });
-      await sleep(pace);
+      if (pace) await sleep(pace);
     }
     out({ type: "result", status: "success", stats: {} });
     process.exit(0);
@@ -136,7 +136,7 @@ if (!acp) {
       for (const piece of reply.match(/[\s\S]{1,12}/g) ?? []) {
         if (s.cancelled) return { stopReason: "cancelled" };
         chunk(sessionId, piece);
-        await sleep(pace);
+        if (pace) await sleep(pace);
       }
       return { stopReason: s.cancelled ? "cancelled" : "end_turn" };
     },

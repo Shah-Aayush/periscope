@@ -219,9 +219,10 @@ function endChat(chat, key) {
  * key). Same handlers and return value as runChat. Falls back to runChat when
  * the CLI cannot do ACP.
  */
-function runChatSession(chat, prompt, handlers, key) {
+function runChatSession(chat, prompt, handlers, key, fullPrompt = null) {
   const client = chat?.path ? acpFor(chat) : null;
-  if (!client) return runChat(chat, prompt, handlers);
+  // One process per prompt remembers nothing, so it always gets the whole prompt.
+  if (!client) return runChat(chat, fullPrompt ?? prompt, handlers);
   const { backend } = chat;
   const started = Date.now();
   const secs = () => Math.round((Date.now() - started) / 1000);
@@ -250,12 +251,12 @@ function runChatSession(chat, prompt, handlers, key) {
       if (!gotText && (client.dead || /initialize|session|not supported|unknown (command|option)/i.test(msg))) {
         acpBroken.add(chat.path);
         client.stop();
-        end(() => { fallback = runChat(chat, prompt, handlers); });
+        end(() => { fallback = runChat(chat, fullPrompt ?? prompt, handlers); });
         return;
       }
       end(() => handlers.onError(`${backend.label}: ${msg}`));
     },
-  });
+  }, fullPrompt);
   return {
     kill() {
       if (fallback) { try { fallback.kill(); } catch {} return; }
@@ -291,7 +292,7 @@ function runChat(chat, prompt, handlers) {
 
   let child;
   try {
-    child = spawn(needsShell ? `"${chat.path}"` : chat.path, needsShell ? args.map((a) => `"${a}"`) : args, {
+    child = spawn(needsShell ? [`"${chat.path}"`, ...args.map((a) => `"${a}"`)].join(" ") : chat.path, needsShell ? [] : args, {
       env: childEnv(chat.path), stdio: ["pipe", "pipe", "pipe"], cwd: workDir(), shell: needsShell, windowsHide: true,
     });
   } catch (err) {
@@ -379,7 +380,7 @@ function checkChat(chat, cb) {
   const needsShell = process.platform === "win32" && /\.(cmd|bat)$/i.test(chat.path);
   let child;
   try {
-    child = spawn(needsShell ? `"${chat.path}"` : chat.path, chat.backend.versionArgs, { env: childEnv(chat.path), shell: needsShell, windowsHide: true, cwd: workDir() });
+    child = spawn(needsShell ? [`"${chat.path}"`, ...chat.backend.versionArgs].join(" ") : chat.path, needsShell ? [] : chat.backend.versionArgs, { env: childEnv(chat.path), shell: needsShell, windowsHide: true, cwd: workDir() });
   } catch (err) { cb({ ok: false, error: err.message }); return; }
   let out = "";
   child.stdout.on("data", (d) => { out += d; });

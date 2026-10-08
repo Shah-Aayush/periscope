@@ -41,6 +41,10 @@ Chrome could not find `dev.periscope.host`. Run `node scripts/setup.mjs`, then c
 - Chrome starts the helper outside any terminal. Periscope loads your login shell's environment for the CLI (like VS Code does), so an API key the CLI needs must be exported in your shell profile (for example `~/.zshrc`), not only in one terminal. On Windows, set it as a user environment variable (`setx NAME value`) and restart Chrome. `--doctor` checks this.
 - On Windows, a CLI installed only as a `.cmd` script cannot take a prompt on the command line safely (Claude Code does); install its native `.exe`.
 
+## Act stops with "did not return an action" or "I do not have browser tools"
+
+The chat CLI sometimes read the Act instructions as a request to use browser tools of its own, refused, and kept refusing in that conversation. Update to 5.9.0 or later: the instructions now say plainly that Periscope performs the actions, and if the model still refuses, Periscope explains once more and then tries a fresh session. On an older version, click New chat (or rerun `node scripts/setup.mjs`, which restarts the helper) to start a fresh session.
+
 ## Clicks land in the wrong place or fail with "covered by"
 
 - Periscope refuses to click when something else would receive the click, and says what (for example `dialog "Cookie settings"`). Close it first.
@@ -49,7 +53,7 @@ Chrome could not find `dev.periscope.host`. Run `node scripts/setup.mjs`, then c
 
 ## Tools are slow or fail while Chrome is minimized
 
-Chrome pauses pages it is not showing: a background tab, a minimized window, or a window covered by another one. Periscope asks Chrome to keep drawing the page it works in, so it carries on there without bringing Chrome to the front (Settings, "Work in the background", on by default). That uses Chrome's debugging access; if a policy blocks it, turn the setting off and Periscope brings Chrome to the front when it needs to act. Screenshots work either way.
+Chrome pauses pages it is not showing: a background tab, a minimized window, or a window covered by another one. Periscope asks Chrome to keep drawing the page it works in, so it carries on there without bringing Chrome to the front (Settings, "Work in the background", on by default). That uses Chrome's debugging access; if a policy blocks it, turn the setting off and Periscope brings Chrome to the front when it needs to act. Screenshots are the exception: Chrome draws nothing for a minimized window, so the screenshot tool says so and asks for the window to be restored (it can stay behind other windows). Reading the page works either way.
 
 Switching tabs with `browser_tabs` does not raise the Chrome window, so it does not take keyboard focus from your editor.
 

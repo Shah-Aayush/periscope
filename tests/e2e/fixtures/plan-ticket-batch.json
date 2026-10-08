@@ -1,0 +1,12 @@
+[
+  { "thought": "Fill in the ticket, submit it and wait for the confirmation.", "actions": [
+    { "tool": "browser_fill_form", "args": { "fields": [
+      { "ref": "@Your name", "value": "Grace Hopper" },
+      { "ref": "@Work email", "value": "grace.hopper@example.com" },
+      { "ref": "@Team", "value": "Security" },
+      { "ref": "@High", "value": true },
+      { "ref": "@Details", "value": "VPN drops for the whole floor since 9am." } ] } },
+    { "tool": "browser_click", "args": { "ref": "@Create ticket" } },
+    { "tool": "browser_wait_for", "args": { "text": "created for Grace Hopper" } } ] },
+  { "thought": "The page confirms the ticket.", "done": "Created ticket **1043** for Grace Hopper on the Security team, high priority. The page shows the confirmation." }
+]

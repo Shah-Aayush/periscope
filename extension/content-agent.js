@@ -754,14 +754,14 @@
       return { ok: true };
     }
 
-    function moveTo({ x, y, text, busy = false, who: name }) {
+    function moveTo({ x, y, text, busy = false, who: name, maxMs = 320 }) {
       if (name) who = name;
       ensure();
       activity();
       pill.classList.add("passive"); // never intercept the click we are about to send
       const dx = x - pos.x, dy = y - pos.y;
       const dist = Math.hypot(dx, dy);
-      const dur = pos.x < 0 ? 0 : Math.round(Math.min(480, Math.max(160, dist * 0.6)));
+      const dur = pos.x < 0 ? 0 : Math.round(Math.min(maxMs, Math.max(Math.min(120, maxMs), dist * 0.4)));
       cursor.style.setProperty("--dur", `${dur}ms`);
       cursor.classList.add("on");
       label.innerHTML = "";
@@ -790,7 +790,17 @@
       return { ok: true };
     }
 
-    function setVisible(v) { if (host) host.style.visibility = v ? "visible" : "hidden"; return { ok: true }; }
+    // Hiding waits until a frame without the overlay has been drawn, so a
+    // screenshot taken right after does not show the cursor or the glow.
+    function setVisible(v) {
+      if (!host) return { ok: true };
+      host.style.display = v ? "block" : "none";
+      if (v) return { ok: true };
+      return new Promise((done) => {
+        const t = setTimeout(() => done({ ok: true }), 300);
+        requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(t); done({ ok: true }); }));
+      });
+    }
 
     function done() { pill?.classList.remove("passive"); if (label) label.innerHTML = ""; return { ok: true }; }
 

@@ -248,14 +248,25 @@ export async function runInPage(tabId, path, arg, { timeoutMs = 20000 } = {}) {
   }
 }
 
-async function showCursor(tabId, point, label, busy = false) {
+const MINIMIZED_SHOT = "Chrome's window is minimized, and Chrome does not draw minimized windows, so it cannot take a screenshot right now. browser_snapshot and browser_get_text still read the page; for a picture, ask the user to restore the Chrome window (it can stay behind other windows).";
+
+async function showCursor(tabId, point, label, busy = false, maxMs = undefined) {
   const settings = await getSettings();
   if (!settings.showCursor) return;
   try {
     const who = (await getBrand()).assistant;
-    const r = await runInPage(tabId, "overlay.moveTo", { x: point.x, y: point.y, text: label, busy, who }, { timeoutMs: 3000 });
-    if (r?.ms) await sleep(r.ms + 30);
+    const r = await runInPage(tabId, "overlay.moveTo", { x: point.x, y: point.y, text: label, busy, who, maxMs }, { timeoutMs: 3000 });
+    // Let the cursor arrive before acting, but only when someone can see it.
+    if (r?.ms && (await onScreen(tabId))) await sleep(r.ms + 30);
   } catch {}
+}
+
+/** Whether the user can see this tab: the active tab of a window that is not minimized. */
+async function onScreen(tabId) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab?.active) return false;
+  const win = await chrome.windows.get(tab.windowId).catch(() => null);
+  return !!win && win.state !== "minimized";
 }
 async function cursorClick(tabId, point) { try { await runInPage(tabId, "overlay.click", point, { timeoutMs: 2000 }); } catch {} }
 async function cursorDone(tabId) { try { await runInPage(tabId, "overlay.done", {}, { timeoutMs: 2000 }); } catch {} }
@@ -561,7 +572,7 @@ const tools = {
           if (r.needsClick) await tools.browser_click({ ref: f.ref, selector: f.selector, tabId: tab.id });
           results.push(`ok  ${id}: ${want ? "checked" : "unchecked"}`);
         } else {
-          await typeInto(tab.id, f, String(f.value ?? ""), true);
+          await typeInto(tab.id, f, String(f.value ?? ""), true, true);
           results.push(`ok  ${id}: typed`);
         }
       } catch (err) {
@@ -682,9 +693,10 @@ const tools = {
         data = await cdp.screenshot(tab.id, { fullPage: true });
         note = "Full-page screenshot.";
       } else {
-        // captureVisibleTab needs no debugger but stalls while the window is
-        // hidden; CDP can capture a hidden or background tab.
-        if (visible && (await chrome.tabs.get(tab.id).catch(() => tab)).active) {
+        // captureVisibleTab needs no debugger, but it returns what the window
+        // last showed: stale while the window is minimized, or while the page is
+        // only drawn for the agent (focus emulation). CDP renders it fresh.
+        if (visible && !cdp.focusEmulated(tab.id) && (await onScreen(tab.id))) {
           const url = await Promise.race([
             chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 80 }).catch(() => null),
             sleep(5000).then(() => null),
@@ -693,7 +705,17 @@ const tools = {
         }
         if (!data) {
           if (!(await useCdp(tab.id))) throw new ToolError("Chrome's window is hidden or the tab is in the background, and chrome.debugger is blocked here, so Periscope cannot take the screenshot. Bring Chrome to the front and try again.");
-          data = await cdp.screenshot(tab.id, { hidden: !visible });
+          // A tab the user cannot see is captured on demand: waiting for its next
+          // frame can stall even while focus emulation keeps it drawing.
+          // Chrome draws nothing for a minimized window, so a capture there may
+          // never come back: give it a moment, then say so instead of hanging.
+          const minimized = (await chrome.windows.get(tab.windowId).catch(() => null))?.state === "minimized";
+          try {
+            data = await cdp.screenshot(tab.id, { hidden: !visible || !(await onScreen(tab.id)), ...(minimized ? { timeoutMs: 6000 } : {}) });
+          } catch (err) {
+            if (minimized && err instanceof cdp.CdpTimeout) throw new ToolError(MINIMIZED_SHOT);
+            throw err;
+          }
         }
         note = "Screenshot of the visible part of the page.";
       }
@@ -916,7 +938,7 @@ const tools = {
 
 // ── Shared helpers ───────────────────────────────────────────────────────────
 
-async function typeInto(tabId, args, value, clear) {
+async function typeInto(tabId, args, value, clear, quick = false) {
   const t = await runInPage(tabId, "prepareType", { ref: args.ref, selector: args.selector, clear });
   if (!t?.ok) throw new ToolError(t?.error ?? "Could not find the field.");
   if (t.coveredBy) throw new ToolError(`${t.label} is covered by ${t.coveredBy}. Close it first.`);
@@ -925,7 +947,7 @@ async function typeInto(tabId, args, value, clear) {
     await tools.browser_click({ ref: t.ref, tabId });
   }
   const preview = value.length > 28 ? `${value.slice(0, 28)}…` : value;
-  await showCursor(tabId, t, `Typing "${t.type === "password" ? "••••" : preview}"`, true);
+  await showCursor(tabId, t, `Typing "${t.type === "password" ? "••••" : preview}"`, true, quick ? 140 : undefined);
   if (await useCdp(tabId)) {
     if (clear && value === "") await cdp.pressKey(tabId, "Delete");
     else await cdp.insertText(tabId, value);
@@ -976,6 +998,7 @@ export const TOOL_NAMES = Object.keys(tools);
 const OPENS_TABS = new Set(["browser_click", "browser_press_key", "browser_type", "browser_fill_form", "browser_select_option", "browser_drag", "browser_evaluate"]);
 
 function watchOpenedTabs(tab, owner) {
+  const started = Date.now();
   const opened = [];
   const onCreated = (t) => {
     if (t.openerTabId !== tab.id && !(t.openerTabId == null && t.windowId === tab.windowId)) return;
@@ -991,7 +1014,9 @@ function watchOpenedTabs(tab, owner) {
     return { active, watching };
   })();
   return async (result) => {
-    await sleep(300); // window.open and link clicks create the tab right away
+    // window.open and link clicks create the tab right away; most actions have
+    // already taken longer than that by now.
+    await sleep(Math.max(50, 300 - (Date.now() - started)));
     chrome.tabs.onCreated.removeListener(onCreated);
     if (result.isError || !opened.length) return "";
     const id = opened[opened.length - 1];

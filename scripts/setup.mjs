@@ -177,7 +177,7 @@ function installsOf(b) {
 
 function versionOf(b, p) {
   const shell = IS_WIN && /\.(cmd|bat)$/i.test(p);
-  const r = spawnSync(shell ? `"${p}"` : p, b.versionArgs, {
+  const r = spawnSync(shell ? [`"${p}"`, ...b.versionArgs].join(" ") : p, shell ? [] : b.versionArgs, {
     encoding: "utf8", shell, timeout: 20000, windowsHide: true,
     env: { ...process.env, PATH: [path.dirname(p), process.env.PATH].join(path.delimiter) },
   });

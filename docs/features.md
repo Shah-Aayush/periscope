@@ -53,6 +53,8 @@ Everything Periscope does, with a one-line way to show it. Use it as a checklist
 
 ## Speed
 
+- **Several steps per decision**: the agent fills a form, submits it and waits for the result in one go, and looks at the page again only when it changes. A form task takes two model calls instead of four.
+- **Short prompts in a kept session**: after the first step only the task, progress and page are sent; the full instructions go again every 8 steps and whenever the session is new.
 - **Works in the background**: the agent acts in tabs you are not looking at and in minimized or covered windows, without bringing Chrome to the front (Settings: "Work in the background").
 - With a CLI that speaks the Agent Client Protocol (Bob Shell today), the panel keeps one session open: about 2 seconds per answer once it is warm, and a 3-step Act task takes about 8 seconds (measured on macOS with Bob Shell 2.0.5).
 - Screenshots are sized for the model, so long agent sessions do not hit image limits.

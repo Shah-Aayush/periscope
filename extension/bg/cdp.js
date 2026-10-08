@@ -72,6 +72,8 @@ const focused = new Set(); // tabs rendered as if in front (focus emulation)
  * scrolling work without bringing the window forward. Off again when the task
  * ends, so the tab can sleep like any other background tab.
  */
+export function focusEmulated(tabId) { return focused.has(tabId); }
+
 export async function emulateFocus(tabId, on) {
   if (on === focused.has(tabId)) return;
   if (!on && !attached.has(tabId)) { focused.delete(tabId); return; }
@@ -238,7 +240,7 @@ export async function insertText(tabId, text) {
 
 // ── Screenshots ──────────────────────────────────────────────────────────────
 
-export async function screenshot(tabId, { fullPage = false, clip = null, hidden = false } = {}) {
+export async function screenshot(tabId, { fullPage = false, clip = null, hidden = false, timeoutMs = 30000 } = {}) {
   const params = { format: "jpeg", quality: 80, captureBeyondViewport: false };
   if (hidden && !fullPage && !clip) {
     // A plain viewport capture waits for a frame that never comes while the
@@ -255,7 +257,7 @@ export async function screenshot(tabId, { fullPage = false, clip = null, hidden 
   } else if (clip) {
     params.clip = { ...clip, scale: 1 };
   }
-  const res = await send(tabId, "Page.captureScreenshot", params, 30000);
+  const res = await send(tabId, "Page.captureScreenshot", params, timeoutMs);
   if (!res?.data) throw new Error("Screenshot returned no data");
   return res.data; // base64 jpeg
 }

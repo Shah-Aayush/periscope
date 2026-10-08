@@ -431,12 +431,20 @@ try {
     await b.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "minimized" } });
     await sleep(1000);
     const timed = async (name, a) => { const t0 = Date.now(); const r = await mcp.callTool({ name, arguments: a }); return { r, ms: Date.now() - t0 }; };
+    // Chrome draws nothing for a minimized window: a screenshot is either an
+    // image or says so at once, never an out-of-date picture or a long hang.
     const shot = await timed("browser_screenshot", {});
-    expect(shot.ms < 20000 && shot.r.content.some((x) => x.type === "image"), `screenshot: ${shot.ms}ms ${textOf(shot.r)}`);
+    const image = shot.r.content.some((x) => x.type === "image");
+    expect(shot.ms < 10000 && (image || /window is minimized/.test(textOf(shot.r))), `screenshot: ${shot.ms}ms ${textOf(shot.r)}`);
+    // Clicks and reading work in the background, and the window stays minimized.
     const click = await timed("browser_click", { selector: "#notify" });
-    expect(click.ms < 40000, `click took ${click.ms}ms`);
+    expect(!click.r.isError && click.ms < 10000, `click took ${click.ms}ms: ${textOf(click.r)}`);
+    const snap = await timed("browser_snapshot", {});
+    expect(!snap.r.isError, textOf(snap.r));
+    const { bounds } = await b.send("Browser.getWindowBounds", { windowId });
+    expect(bounds.windowState === "minimized", `the window was brought back: ${bounds.windowState}`);
     b.close();
-    return `screenshot ${shot.ms}ms; click ${click.ms}ms (${click.r.isError ? `error: ${textOf(click.r).slice(0, 80)}` : "ok"})`;
+    return `screenshot ${shot.ms}ms (${image ? "image" : "says minimized"}); click ${click.ms}ms; window stayed minimized`;
   });
 } catch (err) {
   console.log(`\nHARNESS ERROR: ${err.stack}`);

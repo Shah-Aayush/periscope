@@ -1,5 +1,15 @@
 # Changelog
 
+## 5.9.0
+
+- **Faster Act.** The agent can now take several steps on a page in one go, for example fill a form, submit it and wait for the confirmation, and looks at the page again only when something changes. A task like that now needs two model calls instead of four.
+- **Tasks get proper names.** Each Act task's tab group and its chat history entry are named by the model from what you want done (for example "Security VPN ticket"), instead of the first words of your request. It comes with the first reply, so it costs no extra time.
+- **Leaner prompts.** In a conversation that keeps its CLI session, steps after the first send only what changed: the task, the progress so far and the page. The full instructions go again every 8 steps and whenever the session is new.
+- **Quicker actions.** The cursor moves faster and no longer holds up work in tabs you are not watching, form fields are filled with shorter moves, and there is less waiting after each action.
+- **Recovers when the model misunderstands Act.** The prompt now says plainly that Periscope performs the actions. If the model still answers that it has no browser tools, Periscope explains once more and then tries a fresh session, instead of stopping with "did not return a valid action".
+- Screenshots no longer include Periscope's own cursor and glow, and a screenshot of a tab you are not looking at no longer hangs. In a minimized window, where Chrome draws nothing, the screenshot tool now says so instead of returning an out-of-date picture; reading the page still works.
+- Fixed a Node.js warning (DEP0190) that setup printed on Windows.
+
 ## 5.8.0
 
 - **A tab group for every task.** Each Act task gets its own tab group, named after what you asked and in its own colour, and every IDE workspace gets one too. The group says "(needs you)" when the agent is waiting for you and folds away once the task is done. Drag a tab into a group to share it with that task; New chat gives the tab back.

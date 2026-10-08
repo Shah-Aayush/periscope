@@ -26,7 +26,7 @@
  *   host -> ext      { type: "BRIDGE_CALL", id, name, args }
  *   ext  -> host     { type: "BRIDGE_RESULT", id, result }
  *   ext  -> host     { type: "HELLO", info }
- *   ext  -> host     { id, type: "chat", prompt, session? }   session: conversation key (see handleChat)
+ *   ext  -> host     { id, type: "chat", prompt, session?, fullPrompt? }   session: conversation key; fullPrompt: sent instead when that session is new
  *   ext  -> host     { type: "chat_end", session }           that conversation is over
  */
 
@@ -35,7 +35,7 @@ const net = require("net");
 const { bridgePath, stateDir, logPath } = require("../shared/bridge-path");
 const { resolveChat, runChatSession, warmChat, endChat, checkChat, describeChat, shellEnvReady, BRAND } = require("./chat");
 
-const HOST_VERSION = "5.8.0";
+const HOST_VERSION = "5.9.0";
 const PIPE_PATH = bridgePath();
 
 // ── Logging (Chrome discards stderr, so keep a small file for `doctor`) ──────
@@ -86,7 +86,7 @@ const activeChats = new Map(); // id -> ChildProcess
 
 // `session` names a conversation (a panel tab's chat, or one Act task): its
 // turns go to the same CLI session, which remembers them.
-async function handleChat({ id, prompt, session }) {
+async function handleChat({ id, prompt, session, fullPrompt }) {
   if (!prompt) { sendToExtension({ id, type: "error", text: "No prompt." }); return; }
   // Stand-in until the CLI starts, so Stop works while the shell profile loads.
   const pending = { kill() { this.aborted = true; } };
@@ -100,7 +100,7 @@ async function handleChat({ id, prompt, session }) {
     onStatus: (text) => sendToExtension({ id, type: "status", text }),
     onDone: () => { activeChats.delete(id); if (Date.now() - started > 15000) log(`chat ${Date.now() - started}ms`); sendToExtension({ id, type: "done" }); },
     onError: (text) => { activeChats.delete(id); log("chat error:", text.slice(0, 300)); sendToExtension({ id, type: "error", text }); },
-  }, session);
+  }, session, typeof fullPrompt === "string" && fullPrompt ? fullPrompt : null);
   if (child) activeChats.set(id, child);
 }
 

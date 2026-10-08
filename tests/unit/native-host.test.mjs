@@ -199,7 +199,7 @@ test("the chat CLI gets keys from the login shell profile", { skip: process.plat
 
 // ── Long-lived CLI sessions (ACP) ────────────────────────────────────────────
 
-async function ask(host, id, prompt, session, ms = 20000) {
+async function ask(host, id, prompt, session, ms = 20000, fullPrompt = undefined) {
   let text = "";
   const done = new Promise((resolve, reject) => {
     const t = setTimeout(() => reject(new Error(`no answer to ${prompt}`)), ms);
@@ -209,9 +209,38 @@ async function ask(host, id, prompt, session, ms = 20000) {
       if (m.type === "done" || m.type === "error") { clearTimeout(t); off(); resolve({ ...m, text }); }
     });
   });
-  host.send({ id, type: "chat", prompt, session });
+  host.send({ id, type: "chat", prompt, session, ...(fullPrompt ? { fullPrompt } : {}) });
   return done;
 }
+
+// A short prompt relies on the session's earlier turns; whenever the session is
+// new (first turn, ended, stopped, or no sessions at all) the full one is sent.
+test("a new session gets the full prompt; a kept one gets the short prompt", async () => {
+  const host = startHost(pipeName("acp-full"), tmpState());
+  try {
+    const turn = (id, tag) => ask(host, id, `MOCK_REPLY:short ${tag}`, "conv", 20000, `MOCK_REPLY:full ${tag}`);
+    assert.equal((await turn(1, "a")).text, "full a");
+    assert.equal((await turn(2, "b")).text, "short b");
+    host.send({ type: "chat_end", session: "conv" });
+    assert.equal((await turn(3, "c")).text, "full c");
+    const slow = ask(host, 4, "MOCK_SLOW:4000 MOCK_REPLY:short d", "conv", 20000, "MOCK_SLOW:4000 MOCK_REPLY:full d");
+    await new Promise((r) => setTimeout(r, 600));
+    host.send({ id: 4, type: "abort" });
+    await slow;
+    assert.equal((await turn(5, "e")).text, "full e", "a stopped turn leaves no session behind");
+    assert.equal((await turn(6, "f")).text, "short f");
+  } finally { host.p.kill(); }
+});
+
+test("without sessions every prompt is sent in full", async () => {
+  const host = startHost(pipeName("acp-none-full"), tmpState(), { ...process.env, PERISCOPE_SHELL_ENV: "0", PERISCOPE_MOCK_NO_ACP: "1" });
+  try {
+    const r1 = await ask(host, 1, "MOCK_REPLY:short", "conv", 20000, "MOCK_REPLY:full");
+    const r2 = await ask(host, 2, "MOCK_REPLY:short", "conv", 20000, "MOCK_REPLY:full");
+    assert.equal(r1.text, "full");
+    assert.equal(r2.text, "full");
+  } finally { host.p.kill(); }
+});
 
 test("turns of one conversation share a CLI session; another conversation gets its own", async () => {
   const host = startHost(pipeName("acp"), tmpState());

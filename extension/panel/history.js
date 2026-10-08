@@ -52,7 +52,7 @@ export function trimEntry(entry) {
 export function toEntry(th, page, now = Date.now()) {
   return trimEntry({
     id: th.convoId,
-    title: titleOf(th.messages),
+    title: th.title || titleOf(th.messages),
     page,
     scope: th.windowId != null ? "window" : "tab",
     createdAt: th.convoCreated ?? now,

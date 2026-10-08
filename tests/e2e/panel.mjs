@@ -247,7 +247,7 @@ try {
     expect(!bad.length, `${bad.length} of ${last - first + 1} samples showed the wrong thing, e.g. ${JSON.stringify(bad[0])}`);
     expect(trace.some((s) => /Onboarding/i.test(s.ctx)), "the panel never followed the new tab");
     const group = await swEval(`const [t] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/onboarding-form/*" }); const [p] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/playground/*" }); const g = t.groupId === -1 ? null : await chrome.tabGroups.get(t.groupId); return { same: t.groupId === p.groupId, title: g?.title };`);
-    expect(group.same && /^MOCK_PLAN:opentab/.test(group.title ?? ""), `the opened tab should join the task's group: ${JSON.stringify(group)}`);
+    expect(group.same && /^Onboarding form/.test(group.title ?? ""), `the opened tab should join the task's group, named by the model: ${JSON.stringify(group)}`);
     return `${last - first + 1} samples while running`;
   });
 
@@ -260,15 +260,15 @@ try {
         const i = document.querySelector("#input"); i.value = "MOCK_PLAN:askflow Refer a friend"; document.querySelector("#send").click();`);
       await waitFor(`!document.querySelector("#stop:not([hidden])") && document.querySelectorAll(".thread:not([hidden]) .msg.assistant").length === 1`, 20000);
       const groups = await swEval(`const tabs = await chrome.tabs.query({ windowId: ${winId} }); const ids = [...new Set(tabs.map((t) => t.groupId).filter((g) => g !== -1))]; return Promise.all(ids.map((id) => chrome.tabGroups.get(id)));`);
-      const first = groups.find((g) => g.title.startsWith("MOCK_PLAN:opentab"));
-      const second = groups.find((g) => g.title.startsWith("MOCK_PLAN:askflow"));
+      const first = groups.find((g) => g.title.startsWith("Onboarding form"));
+      const second = groups.find((g) => g.title.startsWith("Job referral"));
       expect(first && second && first.color !== second.color, `two groups with their own colours: ${JSON.stringify(groups)}`);
       expect(second.title.endsWith("(needs you)"), `a task waiting for an answer says so: ${second.title}`);
       expect(first.title.endsWith("(done)") && first.collapsed, `the finished task folds away once the user moved on: ${JSON.stringify(first)}`);
       // The strip shows both; its chip brings back the first task and its conversation.
       await waitFor(`document.querySelectorAll("#tasks [data-task]").length >= 2 && !document.querySelector("#tasks").hidden`, 3000);
       await shot("tasks");
-      await pv(`[...document.querySelectorAll("#tasks [data-task]")].find((b) => b.innerText.includes("opentab")).click()`);
+      await pv(`[...document.querySelectorAll("#tasks [data-task]")].find((b) => b.innerText.includes("Onboarding form")).click()`);
       await waitFor(`[...document.querySelectorAll(".thread:not([hidden]) .msg.assistant .body")].pop()?.innerText.includes("its own tab")`, 5000);
       expect(/Onboarding/i.test(await pv(`return document.querySelector("#context-title").textContent`)), "the chip should switch to the task's working tab");
     } finally {

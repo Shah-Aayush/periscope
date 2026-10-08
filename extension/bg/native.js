@@ -138,12 +138,12 @@ async function onMessage(msg) {
  * Run a prompt through the configured chat CLI. `session` names the
  * conversation, so its turns share one CLI session. Returns the request id (for abort).
  */
-export function askChat(prompt, handlers, session) {
+export function askChat(prompt, handlers, session, fullPrompt) {
   const p = connect();
   const id = ++reqId;
   if (!p) { handlers.onError?.(hostProblem()); return id; }
   pending.set(id, handlers);
-  p.postMessage({ id, type: "chat", prompt, session });
+  p.postMessage({ id, type: "chat", prompt, session, ...(fullPrompt ? { fullPrompt } : {}) });
   return id;
 }
 
