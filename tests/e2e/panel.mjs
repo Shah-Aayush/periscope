@@ -244,6 +244,83 @@ try {
     expect(turn >= 2, `the follow-up ran in a fresh CLI session: ${last.slice(0, 200)}`);
   });
 
+  // The setting changes which conversation the panel shows, so it is switched
+  // through the toggle, like a user would, and always put back.
+  const setWindowChat = async (on) => {
+    await pv(`const c = document.querySelector("#set-window-chat"); c.checked = ${on}; c.dispatchEvent(new Event("change", { bubbles: true }))`);
+    await waitFor(`${on ? "" : "!"}document.querySelector(".thread:not([hidden])")?.dataset.key.startsWith("w")`, 5000);
+  };
+  const idle = `!document.querySelector("#stop:not([hidden])")`;
+  const answers = `document.querySelectorAll(".thread:not([hidden]) .msg.assistant")`;
+  const lastBody = `return [...document.querySelectorAll(".thread:not([hidden]) .msg.assistant .body")].pop()?.innerText ?? ""`;
+
+  if (!REAL) await check("one conversation for all tabs in the window (setting)", async () => {
+    const msgs = `document.querySelectorAll(".thread:not([hidden]) .msg").length`;
+    const tabMsgs = await pv(`return ${msgs}`);
+    let other;
+    try {
+      await setWindowChat(true);
+      expect(await pv(`return !!document.querySelector(".thread:not([hidden]) .welcome")`), "a window conversation starts empty");
+      await pv(`document.querySelector("#new-chat").click(); document.querySelector('[data-mode="ask"]').click();
+        const i = document.querySelector("#input"); i.value = "MOCK_PAGE which page is this?"; document.querySelector("#send").click();`);
+      await waitFor(`${idle} && ${answers}.length === 1`, 15000);
+      expect((await pv(lastBody)).includes("Acme"), `the first question should read the playground: ${await pv(lastBody)}`);
+      other = await swEval(`const t = await chrome.tabs.create({ windowId: ${winId}, url: "http://127.0.0.1:8765/onboarding-form/", active: true }); return t.id;`);
+      await waitFor(`document.querySelector("#context-title").textContent.includes("Onboarding")`, 10000);
+      expect((await pv(`return ${msgs}`)) === 2, "the other tab should show the same conversation");
+      await pv(`const i = document.querySelector("#input"); i.value = "MOCK_PAGE and this one?"; document.querySelector("#send").click();`);
+      await waitFor(`${idle} && ${answers}.length === 2`, 15000);
+      const second = await pv(lastBody);
+      expect(/Onboarding/i.test(second) && !second.includes("Service Desk"), `the second question should read the tab that was active: ${second}`);
+      await swEval(`const [t] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/playground/*" }); await chrome.tabs.update(t.id, { active: true }); return 1;`);
+      await waitFor(`document.querySelector("#context-title").textContent.includes("Acme")`, 5000);
+      expect((await pv(`return ${msgs}`)) === 4, "back on the first tab the conversation should have both questions");
+    } finally {
+      if (other != null) await swEval(`await chrome.tabs.remove(${other}); return 1;`).catch(() => {});
+      await setWindowChat(false);
+    }
+    expect((await pv(`return ${msgs}`)) === tabMsgs, "per-tab conversations should come back unchanged when the setting is off");
+  });
+
+  // Memory: Act can keep a fact, it shows in Settings, and the next prompt carries it.
+  if (!REAL) await check("memory: Act remembers a fact, Settings lists it, the next question carries it", async () => {
+    const clearMemory = () => pv(`await chrome.storage.local.remove("periscopeMemory")`);
+    try {
+      await clearMemory();
+      await pv(`document.querySelector("#new-chat").click(); document.querySelector('[data-mode="act"]').click();
+        const i = document.querySelector("#input"); i.value = "MOCK_PLAN:remember Keep my referral contact for later"; document.querySelector("#send").click();`);
+      await waitFor(`${idle} && ${answers}.length === 1 && (${lastBody.replace("return ", "")}).includes("Saved the contact details")`, 20000);
+      const steps = await pv(`return [...document.querySelectorAll(".thread:not([hidden]) .step")].map((s) => s.className + ": " + s.innerText.split("\\n")[0])`);
+      expect(steps.length === 1 && steps[0].includes("ok") && steps[0].includes("Remembered: Preet Patel"), steps.join("\n"));
+      await pv(`document.querySelector("#open-settings").click()`);
+      await waitFor(`document.querySelector("#memory-list").innerText.includes("Preet Patel: preet@example.com")`, 5000);
+      await pv(`document.querySelector("#close-settings").click(); document.querySelector("#new-chat").click(); document.querySelector('[data-mode="ask"]').click();
+        const i = document.querySelector("#input"); i.value = "MOCK_MEMORY do you know the contact?"; document.querySelector("#send").click();`);
+      await waitFor(`${idle} && ${answers}.length === 1`, 15000);
+      expect((await pv(lastBody)).includes("memory=true email=true"), `the question did not carry the memory: ${await pv(lastBody)}`);
+    } finally {
+      await clearMemory();
+    }
+  });
+
+  if (!REAL) await check("memory: an Ask answer's REMEMBER line is saved, hidden, and can be deleted", async () => {
+    const list = `document.querySelector("#memory-list").innerText`;
+    try {
+      await pv(`await chrome.storage.local.remove("periscopeMemory"); document.querySelector("#new-chat").click(); document.querySelector('[data-mode="ask"]').click();
+        const i = document.querySelector("#input"); i.value = "MOCK_REMEMBER please keep that Preet prefers email"; document.querySelector("#send").click();`);
+      await waitFor(`${idle} && ${answers}.length === 1 && (${lastBody.replace("return ", "")}).includes("Saved to memory")`, 15000);
+      const body = await pv(lastBody);
+      expect(!body.includes("REMEMBER:") && body.includes("Noted"), body);
+      await pv(`document.querySelector("#open-settings").click()`);
+      await waitFor(`${list}.includes("Preet Patel prefers email")`, 5000);
+      await pv(`document.querySelector("#memory-list [data-forget]").click()`);
+      await waitFor(`!${list}.includes("Preet") && document.querySelector("#memory-clear").hidden`, 5000);
+      await pv(`document.querySelector("#close-settings").click()`);
+    } finally {
+      await pv(`await chrome.storage.local.remove("periscopeMemory")`);
+    }
+  });
+
   await check("Settings drawer shows connection and access", async () => {
     await pv(`document.querySelector("#open-settings").click()`);
     await sleep(300);

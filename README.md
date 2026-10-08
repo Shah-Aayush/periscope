@@ -2,7 +2,7 @@
 
 **Give any AI agent eyes and hands in your own Chrome.**
 
-**[Download the latest release](https://github.com/Shah-Aayush/periscope/releases/latest)** · [Install in 2 minutes](#install-about-2-minutes) · [What's new](CHANGELOG.md)
+**[Download the latest release](https://github.com/Shah-Aayush/periscope/releases/latest)** · [Install in 2 minutes](#install-about-2-minutes) · [Feature tour](docs/features.md) · [What's new](CHANGELOG.md)
 
 Periscope connects your AI tools to the browser you already use, with your tabs and your logins. It has two halves. An MCP server lets any MCP client (Claude Code, Cursor, VS Code, Claude Desktop, Windsurf, Gemini CLI, IBM Bob IDE and others) open pages, click, type, read the console and check network calls in your real browser. A side panel in Chrome lets you chat about any page and have it act for you, answered by whichever AI CLI you already have installed.
 
@@ -20,7 +20,7 @@ Periscope connects your AI tools to the browser you already use, with your tabs 
 - **Act**: say what you want done and Periscope does it on the page, step by step, with a visible cursor. "Fill this form with test data", "Create a ticket for the VPN outage", "Find the export button and download the CSV".
 - **Debug**: Periscope records the page's console and network from the moment it loads. Click **Ask** on a failed request and get the root cause.
 - Right-click anything and ask about that element or the selected text.
-- Keep typing while it works: in Act, a new message **steers** the running task (it reads it before its next step); otherwise messages wait in a **queue** and run next. Each tab has its own conversation, queue and Stop.
+- Keep typing while it works: in Act, a new message **steers** the running task (it reads it before its next step); otherwise messages wait in a **queue** and run next. Each tab has its own conversation, queue and Stop, or turn on "One conversation for all tabs in this window" in settings. Act sees your open tabs and can read or close them, and it can keep a fact you ask for in **Memory** (Settings lists it, and you can delete it).
 
 **From your AI agent (over MCP)**
 

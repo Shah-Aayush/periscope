@@ -19,6 +19,9 @@
 //   - "MOCK_PLAN:name" in an Act task: use fixtures/plan-name.json instead of $PERISCOPE_MOCK_PLAN.
 //   - An Act task containing "MOCK_FOLLOWUP": finish, saying whether the earlier goal and
 //     question (plan-askflow.json) reached the prompt, and the session turn.
+//   - "MOCK_MEMORY": whether the prompt carries the saved memory ("memory=true email=true").
+//   - "MOCK_REMEMBER": answer with a "REMEMBER: " line, like a model asked to keep a fact.
+//   - "MOCK_PAGE": the title of the page the prompt is about ("page=Onboarding Portal").
 //   - "MOCK_TURNS": how many prompts this ACP session has had, and its id ("turns=2 session=s1").
 //   - "MOCK_TOOL": (ACP) ask the client's permission to run a shell command first, and
 //     report the answer ("permission=reject_once").
@@ -62,6 +65,12 @@ async function answer(prompt, extra = {}) {
   } else if (/MOCK_ENV:(\w+)/.test(prompt)) {
     const name = prompt.match(/MOCK_ENV:(\w+)/)[1];
     reply = `${name}=${process.env[name] ?? "(unset)"}`;
+  } else if (prompt.includes("MOCK_MEMORY")) {
+    reply = `memory=${prompt.includes("MEMORY (facts")} email=${prompt.includes("preet@example.com")}`;
+  } else if (prompt.includes("MOCK_REMEMBER")) {
+    reply = "Noted, I will keep that.\nREMEMBER: Preet Patel prefers email";
+  } else if (prompt.includes("MOCK_PAGE")) {
+    reply = `page=${prompt.match(/^The page is "(.*)" at /m)?.[1] ?? "(none)"}`;
   } else if (prompt.includes("MOCK_TURNS") && extra.turns) {
     reply = `turns=${extra.turns} session=${extra.sessionId}`;
   } else if (prompt.includes("MOCK_TOOL") && extra.permission) {

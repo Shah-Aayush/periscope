@@ -1,5 +1,13 @@
 # Changelog
 
+## 5.5.0
+
+- **Works on its own for longer.** Act keeps going until the task is done (up to 60 steps), tries another way when something fails, and does not stop to report progress. It asks you only when it cannot continue, and hands sign-ins and MFA to you.
+- **Act works across tabs.** At every step it sees your open tabs, can read another tab without switching to it, and can close tabs it opened.
+- **One conversation per window (optional).** Turn on "One conversation for all tabs in this window" in settings to keep the same chat as you switch tabs. Ask reads the tab you are on when you ask.
+- **Memory you can see and delete.** Ask the agent to remember something, in Ask or Act, and it is kept in this browser and used in later questions and tasks. Settings lists every fact, with delete and clear. Passwords, keys and card numbers are never kept.
+- New: [docs/features.md](docs/features.md), every feature with a quick way to try it.
+
 ## 5.4.1
 
 - **Follow-ups continue the task.** A short reply such as "yes, go ahead", or the answer to a question the agent asked, now carries on with the task you started, in both Ask and Act. The agent sees the whole conversation in the tab, including the steps Act took, and keeps one CLI session per tab, so it remembers pages it has already read. New chat starts fresh.

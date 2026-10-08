@@ -343,6 +343,9 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
 .chips li { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 4px 0 8px; border-radius: 12px; background: var(--tag-gray-bg); color: var(--tag-gray-fg); font-size: 12px; }
 .chips li button { width: 18px; height: 18px; border: 0; border-radius: 50%; background: transparent; color: inherit; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
 .chips li button:hover { background: rgba(0, 0, 0, 0.1); }
+.chips.memory { flex-direction: column; flex-wrap: nowrap; gap: 4px; }
+.chips.memory li { height: auto; min-height: 24px; padding: 4px 4px 4px 8px; border-radius: 4px; align-items: flex-start; justify-content: space-between; line-height: 16px; overflow-wrap: anywhere; }
+.chips.memory li button { flex: none; }
 .inline-form { display: flex; gap: 8px; flex-wrap: wrap; }
 .inline-form input { flex: 1; min-width: 140px; height: 32px; padding: 0 12px; border: 0; border-bottom: 1px solid var(--border-strong); background: var(--field); color: var(--text-primary); font: inherit; }
 .inline-form input:focus { outline: 2px solid var(--focus); outline-offset: -2px; }

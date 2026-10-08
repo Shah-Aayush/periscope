@@ -9,8 +9,9 @@
 
 import { icon } from "./icons.js";
 import { renderMarkdown, escapeHtml as esc } from "./markdown.js";
-import { runAgent } from "./agent.js";
+import { runAgent, ACTING } from "./agent.js";
 import { FOLLOW_UP_RULE, formatConversation, conversationSection } from "./conversation.js";
+import * as memory from "./memory.js";
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -31,10 +32,11 @@ const state = {
   windowId: null,
   view: "chat",
   mode: "ask",
-  // tabId -> { tabId, messages: [{ role, text, steps? }], el, busy: AbortController?, kind: "ask"|"act"?,
-  //            confirm: resolver?, queue: [{ text, mode, opts }], steer: string[], onSteer: fn? }
-  // A run belongs to its tab: other tabs stay free, and Stop only stops this tab's run.
-  // Messages sent while a run is going either steer it (Act) or wait in the tab's queue.
+  // key (see threadKey) -> { key, tabId (tab threads) or windowId (window threads), messages: [{ role, text, steps? }],
+  //            el, busy: AbortController?, kind: "ask"|"act"?, confirm: resolver?,
+  //            queue: [{ text, mode, opts }], steer: string[], onSteer: fn? }
+  // A run belongs to its conversation: other tabs stay free, and Stop only stops this one's run.
+  // Messages sent while a run is going either steer it (Act) or wait in the queue.
   threads: new Map(),
   logs: { tabId: null, console: [], network: [] },
   consoleFilter: "all",
@@ -95,7 +97,7 @@ function onMessage(msg) {
   switch (msg.type) {
     case "state":
       state.native = msg.native;
-      state.settings = msg.settings;
+      applySettings(msg.settings);
       state.paused = msg.paused;
       state.version = msg.version;
       setProfile(msg.native);
@@ -115,7 +117,7 @@ function onMessage(msg) {
       renderStatus(); renderBanners(); renderSettings();
       return;
     case "settings":
-      state.settings = msg.settings; renderSettings(); return;
+      applySettings(msg.settings); renderSettings(); return;
     case "paused":
       state.paused = msg.paused; renderStatus(); renderBanners(); renderActivity(); return;
     case "activity":
@@ -215,26 +217,45 @@ async function refreshTab() {
   showThread(cur());
 }
 
-// ── Conversations: one per tab ───────────────────────────────────────────────
+// ── Conversations: one per tab, or one per window (setting) ──────────────────
 
-function thread(tabId) {
-  const id = tabId ?? 0;
-  let th = state.threads.get(id);
+/** Key of the conversation on screen: the tab's id, or "w<windowId>" when the window shares one. */
+function threadKey() { return state.settings.chatScope === "window" ? `w${state.windowId}` : (state.tab?.id ?? 0); }
+
+function applySettings(settings) {
+  const was = threadKey();
+  state.settings = settings;
+  if (threadKey() !== was) showThread(cur()); // applies to the next messages; nothing is moved
+}
+
+function thread(key) {
+  let th = state.threads.get(key);
   if (!th) {
+    const win = typeof key === "string";
     const el = document.createElement("div");
     el.className = "thread";
-    el.dataset.tab = id;
+    el.dataset.key = key;
     el.hidden = true;
     $("#messages").appendChild(el);
-    th = { tabId: id, messages: [], el, busy: null, kind: null, queue: [], steer: [] };
-    state.threads.set(id, th);
+    th = { key, tabId: win ? null : key, windowId: win ? Number(key.slice(1)) : null, messages: [], el, busy: null, kind: null, queue: [], steer: [] };
+    state.threads.set(key, th);
   }
   return th;
 }
 
-function cur() { return thread(state.tab?.id); }
+function cur() { return thread(threadKey()); }
 
-function threadOf(node) { return state.threads.get(Number(node.closest(".thread")?.dataset.tab)) ?? cur(); }
+function threadOf(node) {
+  const el = node.closest(".thread");
+  return [...state.threads.values()].find((t) => t.el === el) ?? cur();
+}
+
+/** The tab a conversation works on now: its own tab, or the active tab of its window. */
+async function threadTab(th) {
+  if (th.windowId == null) return th.tabId === state.tab?.id ? state.tab : await chrome.tabs.get(th.tabId).catch(() => null);
+  const [active] = await chrome.tabs.query({ active: true, windowId: th.windowId }).catch(() => []);
+  return active ?? null;
+}
 
 function showThread(th) {
   for (const t of state.threads.values()) t.el.hidden = t !== th;
@@ -247,6 +268,7 @@ function showThread(th) {
 // panel shows its progress when Chrome switches to that tab. Existing
 // conversations in that tab are never replaced.
 function linkThread(tabId, th) {
+  if (th.windowId != null) return; // a window's conversation is already shown in every tab
   const existing = state.threads.get(tabId);
   if (existing === th || existing?.messages.length) return;
   existing?.el.remove();
@@ -452,9 +474,9 @@ $("#queue").addEventListener("click", (e) => {
 
 $("#stop").addEventListener("click", () => cur().busy?.abort());
 
-/** Run the tab's next queued message, if the tab is free. */
+/** Run the conversation's next queued message, if it is free. */
 function drain(th) {
-  if (th.busy || !th.queue.length || !state.threads.has(th.tabId)) return;
+  if (th.busy || !th.queue.length || !state.threads.has(th.key)) return;
   const item = th.queue.shift();
   renderQueue(th);
   start(th, item.text, item.mode, item.opts);
@@ -475,7 +497,7 @@ function finishRun(th, controller) {
 function persist() {
   const all = {};
   for (const th of [...new Set(state.threads.values())].slice(-20)) {
-    if (th.messages.length) all[th.tabId] = th.messages.slice(-40).map((m) => ({ role: m.role, text: m.text, steps: m.steps }));
+    if (th.messages.length) all[th.key] = th.messages.slice(-40).map((m) => ({ role: m.role, text: m.text, steps: m.steps }));
   }
   chrome.storage.session.set({ periscopeThreads: all }).catch(() => {});
 }
@@ -483,9 +505,11 @@ function persist() {
 async function restore() {
   const r = await chrome.storage.session.get("periscopeThreads").catch(() => ({}));
   const open = new Set((await chrome.tabs.query({})).map((t) => t.id));
-  for (const [tabId, msgs] of Object.entries(r.periscopeThreads ?? {})) {
-    if (!open.has(Number(tabId))) continue;
-    const th = thread(Number(tabId));
+  const windows = new Set((await chrome.windows.getAll()).map((w) => w.id));
+  for (const [k, msgs] of Object.entries(r.periscopeThreads ?? {})) {
+    const key = k.startsWith("w") ? k : Number(k);
+    if (!(typeof key === "string" ? windows.has(Number(k.slice(1))) : open.has(key))) continue;
+    const th = thread(key);
     for (const m of msgs) {
       const el = addMessage({ ...m }, th);
       if (m.role === "assistant") renderReplyBody(el, m);
@@ -565,16 +589,16 @@ async function pageContext(tab, logs, { audit = false } = {}) {
   return parts.join("\n\n");
 }
 
-/** Earlier turns of this tab's chat (everything before the current question and reply). */
+/** Earlier turns of this conversation (everything before the current question and reply). */
 function conversationSoFar(th) {
   return formatConversation(th.messages.slice(0, -2));
 }
 
 async function runAsk(text, { audit = false, extraContext = "" } = {}, th = cur()) {
-  // The answer stays in this tab's conversation, even if the user switches tabs.
+  // The answer stays in this conversation, even if the user switches tabs.
   const controller = new AbortController();
   setBusy(th, controller, "ask");
-  const tab = th.tabId === state.tab?.id ? state.tab : await chrome.tabs.get(th.tabId).catch(() => null);
+  const tab = await threadTab(th);
   const logs = state.logs.tabId === tab?.id ? state.logs : { console: [], network: [] };
   const m = { role: "assistant", text: "" };
   const el = addMessage(m, th);
@@ -585,31 +609,41 @@ async function runAsk(text, { audit = false, extraContext = "" } = {}, th = cur(
     if (controller.signal.aborted) throw new DOMException("Stopped", "AbortError");
     body.querySelector(".thinking span:last-child").textContent = `${state.profile.assistant} is thinking`;
     const history = conversationSoFar(th);
+    const facts = await memory.load();
+    // Reading the page waited for it to load; take the title and address now, not from before.
+    const page = (tab && (await chrome.tabs.get(tab.id).catch(() => null))) ?? tab;
     const prompt = [
       `You are ${state.profile.assistant === "Periscope" ? "an AI assistant" : state.profile.assistant}, helping the user in the Periscope side panel of their Chrome browser.`,
       "Answer from the page context below. Be concise and direct, use Markdown, and quote the page when it helps.",
       "If the answer is not on the page, say so and answer from general knowledge if you can.",
       FOLLOW_UP_RULE,
-      `The page is "${tab?.title ?? ""}" at ${tab?.url ?? ""}.`,
+      memory.REMEMBER_RULE,
+      `The page is "${page?.title ?? ""}" at ${page?.url ?? ""}.`,
       "",
       ctx,
       extraContext ? `\n${extraContext}` : "",
-      conversationSection(history),
+      conversationSection(history, facts),
       `\nUser: ${text}`,
       "Assistant:",
     ].join("\n");
     let rendered = 0;
-    th.chatKey ??= `ask-${th.tabId}-${Date.now()}`;
+    th.chatKey ??= `ask-${th.key}-${Date.now()}`;
     await askChat(prompt, {
       session: th.chatKey,
       signal: controller.signal,
       onChunk: (full) => {
         m.text = full;
         const now = performance.now();
-        if (now - rendered > 50) { rendered = now; body.innerHTML = renderMarkdown(full); scrollDown(); }
+        if (now - rendered > 50) { rendered = now; body.innerHTML = renderMarkdown(memory.takeRemember(full).text); scrollDown(); }
       },
       onStatus: (s) => { const t = body.querySelector(".thinking span:last-child"); if (t) t.textContent = s; },
     });
+    const { text: shown, facts: kept } = memory.takeRemember(m.text);
+    if (kept.length) {
+      let saved = 0;
+      for (const fact of kept) if (await memory.add(fact)) saved++;
+      m.text = [shown, saved ? "_Saved to memory_" : "_Not saved to memory_"].filter(Boolean).join("\n\n");
+    }
     body.innerHTML = renderMarkdown(m.text || "_(no reply)_");
   } catch (err) {
     if (err.name === "AbortError") { body.innerHTML = renderMarkdown(`${m.text}\n\n_Stopped._`); }
@@ -623,15 +657,15 @@ async function runAsk(text, { audit = false, extraContext = "" } = {}, th = cur(
 
 async function runAct(task, th = cur()) {
   const controller = new AbortController();
-  // One CLI session for Act in this tab's chat, kept across tasks so follow-ups
+  // One CLI session for Act in this conversation, kept across tasks so follow-ups
   // remember what was read and done ("New chat" starts a fresh one).
-  th.actKey ??= `act-${th.tabId}-${Date.now()}`;
+  th.actKey ??= `act-${th.key}-${Date.now()}`;
   const actKey = th.actKey;
   setBusy(th, controller, "act");
   const m = { role: "assistant", text: "", steps: [] };
   const el = addMessage(m, th);
   const body = el.querySelector(".body");
-  const tabId = th.tabId || null;
+  const tabId = (await threadTab(th))?.id ?? null; // where the task starts
   let agentTab = tabId;
   let extra = ""; // the thinking line or the confirm card under the steps
   const render = (x) => {
@@ -658,16 +692,20 @@ async function runAct(task, th = cur()) {
     if (texts.length) render();
     return texts;
   };
-  // Every call goes to the tab the agent is working in. That tab changes when it
-  // opens or selects one, or when one of its clicks opens a page in a new tab.
+  // Every call goes to the tab the agent is working in, unless it names another
+  // tab. That tab changes when it opens or selects one, or when one of its clicks
+  // opens a page in a new tab.
   const toolFor = async (name, args) => {
     const a = { ...args };
     const tabsCall = name === "browser_tabs";
+    if (tabsCall && a.action === "close" && a.tabId == null) return { content: [{ type: "text", text: "Pass tabId to close a tab. Call browser_tabs with action \"list\" to see the ids." }], isError: true };
     if (agentTab != null && !tabsCall && a.tabId == null) a.tabId = agentTab;
     const r = await callTool(name, a);
     if (r.isError) return r;
     if (tabsCall && a.action === "new") { const id = textOf(r).match(/\[(\d+)\]/); if (id) { agentTab = Number(id[1]); linkThread(agentTab, th); } }
     if (tabsCall && a.action === "select" && a.tabId != null) agentTab = Number(a.tabId);
+    if (tabsCall && a.action === "close" && Number(a.tabId) === agentTab) agentTab = tabId; // back to where the task started
+    if (!tabsCall && ACTING.has(name) && args.tabId != null) agentTab = Number(args.tabId);
     const opened = textOf(r).match(/opened a new tab \[(\d+)\]/);
     if (opened) { agentTab = Number(opened[1]); linkThread(agentTab, th); }
     return r;
@@ -677,6 +715,8 @@ async function runAct(task, th = cur()) {
     const result = await runAgent({
       task,
       context: conversationSoFar(th),
+      memory: await memory.load(),
+      remember: memory.add,
       signal: controller.signal,
       confirmActions: !!state.settings.confirmActions,
       callTool: toolFor,
@@ -689,6 +729,7 @@ async function runAct(task, th = cur()) {
       onEvent: (e) => {
         if (e.kind === "thinking") { render(`<span class="thinking"><span class="loader"></span><span>Step ${e.step}: deciding what to do</span></span>`); }
         if (e.kind === "act") { m.steps.push({ status: "running", title: describeAction(e.tool, e.args), why: e.thought }); render(""); }
+        if (e.kind === "remember") { m.steps.push(e.ok ? { status: "ok", title: `Remembered: ${e.text.slice(0, 140)}` } : { status: "fail", title: "Did not save to memory", result: "It was empty or looked like a secret." }); render(""); }
         if (e.kind === "result") {
           const s = [...m.steps].reverse().find((x) => x.status === "running");
           if (s) { s.status = e.ok ? "ok" : "fail"; s.result = e.text.split("\n")[0].slice(0, 200); if (e.ok) s.title = e.text.split("\n")[0].slice(0, 140) || s.title; }
@@ -736,7 +777,7 @@ function describeAction(tool, args = {}) {
     case "browser_find": return `Find "${args.query}"`;
     case "browser_get_text": return "Read the page";
     case "browser_snapshot": return "Look at the page";
-    case "browser_tabs": return args.action === "new" ? `Open ${args.url ?? "a new tab"}` : `Tabs: ${args.action ?? "list"}`;
+    case "browser_tabs": return args.action === "new" ? `Open ${args.url ?? "a new tab"}` : args.action === "close" ? `Close tab ${args.tabId}` : `Tabs: ${args.action ?? "list"}`;
     case "browser_handle_dialog": return `${args.accept === false ? "Dismiss" : "Accept"} the dialog`;
     case "browser_handoff": return "Ask you to take over";
     case "browser_console": return "Check the console";
@@ -926,6 +967,8 @@ function renderSettings() {
   $("#set-front").checked = s.bringToFront !== false;
   $("#set-group").checked = s.groupTabs !== false;
   $("#set-group-only").checked = !!s.groupOnly;
+  $("#set-window-chat").checked = s.chatScope === "window";
+  renderMemory();
   $("#blocked-list").innerHTML = (s.blockedSites ?? []).map((h) => `<li>${esc(h)}<button type="button" data-unblock="${esc(h)}" aria-label="Unblock ${esc(h)}">${icon("close", 12)}</button></li>`).join("");
   const link = (url, text) => `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(text)}</a>`;
   const c = state.credit;
@@ -936,6 +979,13 @@ function renderSettings() {
   $("#about").innerHTML = `${parts.join(" · ")}<br>Troubleshoot with <code>node scripts/setup.mjs --doctor</code>.`;
 }
 
+async function renderMemory() {
+  const items = await memory.load();
+  $("#memory-list").innerHTML = items.map((it) => `<li><span>${esc(it.text)}</span><button type="button" data-forget="${esc(it.id)}" aria-label="Delete this memory">${icon("close", 12)}</button></li>`).join("");
+  $("#memory-clear").hidden = !items.length;
+}
+chrome.storage.onChanged.addListener((changes, area) => { if (area === "local" && changes[memory.MEMORY_KEY]) renderMemory(); });
+
 const saveSetting = (patch) => send({ type: "settings_set", patch });
 $$('input[name="ideAccess"]').forEach((r) => r.addEventListener("change", () => saveSetting({ ideAccess: r.value })));
 $("#set-confirm").addEventListener("change", (e) => saveSetting({ confirmActions: e.target.checked }));
@@ -944,6 +994,9 @@ $("#set-scripts").addEventListener("change", (e) => saveSetting({ allowScripts: 
 $("#set-front").addEventListener("change", (e) => saveSetting({ bringToFront: e.target.checked }));
 $("#set-group").addEventListener("change", (e) => saveSetting({ groupTabs: e.target.checked }));
 $("#set-group-only").addEventListener("change", (e) => saveSetting({ groupOnly: e.target.checked }));
+$("#set-window-chat").addEventListener("change", (e) => saveSetting({ chatScope: e.target.checked ? "window" : "tab" }));
+$("#memory-list").addEventListener("click", (e) => { const b = e.target.closest("[data-forget]"); if (b) memory.remove(b.dataset.forget); });
+$("#memory-clear").addEventListener("click", () => memory.clear());
 function addBlocked(host) {
   host = String(host ?? "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
   if (!host) return;

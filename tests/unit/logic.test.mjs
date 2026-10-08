@@ -147,3 +147,90 @@ test("a follow-up Act task sees the earlier conversation", async () => {
   assert.ok(!prompts[1].includes("CONVERSATION SO FAR (earlier"), "no context section when there is no earlier chat");
   assert.match(prompts[0], /newest message may be a short follow-up/, "the shared follow-up rule is in the Act prompt");
 });
+
+test("every Act step lists the open tabs next to the outline of the working tab", async () => {
+  const mod = await import(pathToFileURL(path.join(REPO, "extension", "panel", "agent.js")));
+  const prompts = [];
+  const calls = [];
+  const res = await mod.runAgent({
+    task: "compare the two pages",
+    signal: new AbortController().signal,
+    callTool: async (name, args) => {
+      calls.push([name, args.action]);
+      return { content: [{ type: "text", text: name === "browser_tabs" ? "2 tabs:\n- [11] Jobs https://a.example (working)\n- [12] Referral form https://b.example" : "- link \"Jobs\" [ref=e1]" }] };
+    },
+    askChat: async (p) => { prompts.push(p); return '{"thought":"ok","done":"Done."}'; },
+    onEvent: () => {},
+    confirm: async () => true,
+    confirmActions: false,
+  });
+  assert.equal(res.done, "Done.");
+  assert.deepEqual(calls, [["browser_snapshot", undefined], ["browser_tabs", "list"]]);
+  assert.match(prompts[0], /OPEN TABS[^\n]*\n2 tabs:\n- \[11\] Jobs[^\n]*\(working\)\n- \[12\] Referral form[\s\S]*PAGE OUTLINE:\n- link "Jobs"/);
+  assert.match(prompts[0], /browser_tabs \{"action":"close","tabId":123\}[^\n]*Close only tabs you opened/);
+  assert.match(prompts[0], /browser_get_text \{"tabId"\?\}/);
+});
+
+test("a remember action saves the fact without running a tool, then the task carries on", async () => {
+  const mod = await import(pathToFileURL(path.join(REPO, "extension", "panel", "agent.js")));
+  const prompts = [];
+  const tools = [];
+  const kept = [];
+  const events = [];
+  const replies = [
+    '{"thought":"The user will need this again.","remember":"Preet Patel: preet@example.com"}',
+    '{"thought":"finished","done":"Referred Preet."}',
+  ];
+  let n = 0;
+  const res = await mod.runAgent({
+    task: "Refer Preet Patel (preet@example.com) for job 133096",
+    signal: new AbortController().signal,
+    callTool: async (name) => { tools.push(name); return { content: [{ type: "text", text: "ok" }] }; },
+    askChat: async (p) => { prompts.push(p); return replies[n++]; },
+    remember: async (text) => { kept.push(text); return true; },
+    onEvent: (e) => events.push(e),
+    confirm: async () => true,
+    confirmActions: false,
+  });
+  assert.equal(res.done, "Referred Preet.");
+  assert.deepEqual(kept, ["Preet Patel: preet@example.com"]);
+  assert.deepEqual([...new Set(tools)].sort(), ["browser_snapshot", "browser_tabs"], "no tool runs for a remember action");
+  assert.equal(tools.length, 4, "each of the two steps only observed the page and the tabs");
+  assert.match(prompts[1], /DONE SO FAR:\n1\. Remembered: Preet Patel: preet@example\.com/);
+  assert.ok(events.some((e) => e.kind === "remember" && e.ok && e.text.startsWith("Preet")));
+  assert.ok(!events.some((e) => e.kind === "act"));
+});
+
+test("a remember action the store refuses is reported to the model", async () => {
+  const mod = await import(pathToFileURL(path.join(REPO, "extension", "panel", "agent.js")));
+  const prompts = [];
+  const replies = ['{"remember":"password is hunter2"}', '{"done":"ok"}'];
+  let n = 0;
+  await mod.runAgent({
+    task: "t",
+    signal: new AbortController().signal,
+    callTool: async () => ({ content: [{ type: "text", text: "ok" }] }),
+    askChat: async (p) => { prompts.push(p); return replies[n++]; },
+    remember: async () => false,
+    onEvent: () => {},
+    confirm: async () => true,
+    confirmActions: false,
+  });
+  assert.match(prompts[1], /Not remembered \(empty or looks like a secret\)/);
+});
+
+test("saved memory is part of the Act prompt", async () => {
+  const mod = await import(pathToFileURL(path.join(REPO, "extension", "panel", "agent.js")));
+  const prompts = [];
+  await mod.runAgent({
+    task: "Refer him",
+    memory: [{ id: "a", text: "Preet Patel: preet@example.com", ts: 1 }],
+    signal: new AbortController().signal,
+    callTool: async () => ({ content: [{ type: "text", text: "ok" }] }),
+    askChat: async (p) => { prompts.push(p); return '{"done":"ok"}'; },
+    onEvent: () => {},
+    confirm: async () => true,
+    confirmActions: false,
+  });
+  assert.match(prompts[0], /MEMORY \(facts the user asked you to keep; use them when relevant\):\n- Preet Patel: preet@example\.com\n[\s\S]*TASK: Refer him/);
+});

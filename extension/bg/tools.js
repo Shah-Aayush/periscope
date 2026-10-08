@@ -27,6 +27,7 @@ const DEFAULT_SETTINGS = {
   bringToFront: true, // bring Chrome forward when its window is hidden and the assistant must act
   groupTabs: true, // tabs the assistant works in join its tab group
   groupOnly: false, // agents may only use tabs in that group (the user drags tabs in to share them)
+  chatScope: "tab", // panel conversations: "tab" (one per tab) | "window" (one for all tabs in the window)
 };
 
 let workingTabId = null;
