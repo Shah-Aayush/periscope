@@ -717,7 +717,7 @@ const tools = {
           // never come back: give it a moment, then say so instead of hanging.
           const minimized = (await chrome.windows.get(tab.windowId).catch(() => null))?.state === "minimized";
           try {
-            data = await cdp.screenshot(tab.id, { hidden: !visible || !(await onScreen(tab.id)), ...(minimized ? { timeoutMs: 6000 } : {}) });
+            data = await cdp.screenshot(tab.id, { hidden: !visible || !(await onScreen(tab.id)), ...(minimized ? { timeoutMs: 4000 } : {}) });
           } catch (err) {
             if (minimized && err instanceof cdp.CdpTimeout) {
               // The agent is told; tell the user too, who is likely in their editor.

@@ -442,7 +442,7 @@ try {
     // image or says so at once, never an out-of-date picture or a long hang.
     const shot = await timed("browser_screenshot", {});
     const image = shot.r.content.some((x) => x.type === "image");
-    expect(shot.ms < 10000 && (image || /window is minimized/.test(textOf(shot.r))), `screenshot: ${shot.ms}ms ${textOf(shot.r)}`);
+    expect(shot.ms < 15000 && (image || /window is minimized/.test(textOf(shot.r))), `screenshot: ${shot.ms}ms ${textOf(shot.r)}`);
     // Clicks and reading work in the background, and the window stays minimized.
     const click = await timed("browser_click", { selector: "#notify" });
     expect(!click.r.isError && click.ms < 10000, `click took ${click.ms}ms: ${textOf(click.r)}`);

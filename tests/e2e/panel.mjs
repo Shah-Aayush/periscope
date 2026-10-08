@@ -453,6 +453,7 @@ try {
     const secretShown = await pv(`document.querySelector("#close-settings").click(); document.querySelector("#tab-console").click(); await new Promise(r=>setTimeout(r,200)); const x = document.querySelector("#console-list").innerText.includes("sk-live-abcdef"); document.querySelector("#open-settings").click(); return x`);
     expect(!secretShown, "a secret the page logged is shown unredacted in the Console view");
     expect(t.includes("Connected"), t);
+    await sleep(400); // the drawer was just reopened; let it finish sliding in
     await shot("settings");
     await pv(`document.querySelector("#close-settings").click()`);
   });

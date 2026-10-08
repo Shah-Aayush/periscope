@@ -1000,7 +1000,11 @@ function describeAction(tool, args = {}) {
   switch (tool) {
     case "browser_click": return `Click ${t || `at ${args.x}, ${args.y}`}`;
     case "browser_type": return `Type "${String(args.text ?? "").slice(0, 40)}"${t ? ` into ${t}` : ""}`;
-    case "browser_fill_form": return `Fill ${args.fields?.length ?? 0} fields`;
+    case "browser_fill_form": {
+      // The activity log stores fields already summarized as "5 fields".
+      const n = Array.isArray(args.fields) ? args.fields.length : parseInt(args.fields, 10) || 0;
+      return `Fill ${n} field${n === 1 ? "" : "s"}`;
+    }
     case "browser_select_option": return `Choose ${(args.values ?? []).join(", ")}`;
     case "browser_press_key": return `Press ${args.key}`;
     case "browser_hover": return `Hover ${t}`;
