@@ -321,6 +321,50 @@ try {
     }
   });
 
+  // History: a finished chat is listed after New chat, opens again with its
+  // messages, and can be deleted.
+  if (!REAL) await check("history: a past chat is listed, reopens with its messages, and can be deleted", async () => {
+    const question = "MOCK_PAGE history check, which page is this?";
+    const stored = `((await chrome.storage.local.get("periscopeHistory")).periscopeHistory ?? [])`;
+    const messages = `document.querySelectorAll(".thread:not([hidden]) .msg")`;
+    try {
+      await sleep(800); // let the last save of the earlier checks land before clearing
+      await pv(`await chrome.storage.local.remove("periscopeHistory")`);
+      await pv(`document.querySelector("#tab-chat").click(); document.querySelector("#new-chat").click(); document.querySelector('[data-mode="ask"]').click();
+        const i = document.querySelector("#input"); i.value = ${JSON.stringify(question)}; document.querySelector("#send").click();`);
+      await waitFor(`${idle} && ${answers}.length === 1`, 15000);
+      await waitFor(`${stored}.some((e) => e.messages.length === 2 && e.messages[1].text.includes("Acme"))`, 5000);
+      await pv(`document.querySelector("#new-chat").click()`);
+      expect(await pv(`return !!document.querySelector(".thread:not([hidden]) .welcome")`), "New chat should start empty");
+
+      await pv(`document.querySelector("#open-history").click()`);
+      await waitFor(`!document.querySelector("#history").hidden && document.querySelectorAll("#history-list li").length === 1`, 5000);
+      const row = await pv(`return document.querySelector("#history-list li").innerText`);
+      expect(row.includes(question.slice(0, 40)) && row.includes("Acme"), `the row should show the title and page: ${row}`);
+      await shot("history");
+      await pv(`const s = document.querySelector("#history-search"); s.value = "no such chat"; s.dispatchEvent(new Event("input", { bubbles: true }))`);
+      await waitFor(`document.querySelectorAll("#history-list li").length === 0 && !document.querySelector("#history-empty").hidden`, 3000);
+      await pv(`const s = document.querySelector("#history-search"); s.value = "WHICH page"; s.dispatchEvent(new Event("input", { bubbles: true }))`);
+      await waitFor(`document.querySelectorAll("#history-list li").length === 1`, 3000);
+
+      await pv(`document.querySelector("#history-list .history-open").click()`);
+      await waitFor(`document.querySelector("#history").hidden && ${messages}.length === 2`, 5000);
+      expect(await pv(`return document.querySelector(".thread:not([hidden]) .msg.user").textContent`) === question, "the question should be shown again");
+      expect((await pv(lastBody)).includes("Acme"), `the answer should be shown again: ${await pv(lastBody)}`);
+
+      await pv(`document.querySelector("#open-history").click()`);
+      await waitFor(`document.querySelectorAll("#history-list li").length === 1`, 5000);
+      await pv(`document.querySelector("#history-list [data-history-delete]").click()`);
+      await waitFor(`document.querySelectorAll("#history-list li").length === 0 && !document.querySelector("#history-empty").hidden`, 5000);
+      await sleep(800);
+      expect((await pv(`return ${stored}.length`)) === 0, "a deleted chat should not come back");
+      await pv(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+      expect(await pv(`return document.querySelector("#history").hidden`), "Escape should close the history");
+    } finally {
+      await pv(`await chrome.storage.local.remove("periscopeHistory")`);
+    }
+  });
+
   await check("Settings drawer shows connection and access", async () => {
     await pv(`document.querySelector("#open-settings").click()`);
     await sleep(300);

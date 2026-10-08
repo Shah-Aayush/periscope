@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.6.0
+
+- **Chat history.** Conversations are kept in this browser, through closed tabs and Chrome restarts. The new History button lists past chats with the page and time, with search; open one to continue it where you left off, or delete it. Settings has "Keep chat history" (on by default) and "Clear history".
+
 ## 5.5.0
 
 - **Works on its own for longer.** Act keeps going until the task is done (up to 60 steps), tries another way when something fails, and does not stop to report progress. It asks you only when it cannot continue, and hands sign-ins and MFA to you.

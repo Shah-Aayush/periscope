@@ -28,6 +28,7 @@ const DEFAULT_SETTINGS = {
   groupTabs: true, // tabs the assistant works in join its tab group
   groupOnly: false, // agents may only use tabs in that group (the user drags tabs in to share them)
   chatScope: "tab", // panel conversations: "tab" (one per tab) | "window" (one for all tabs in the window)
+  keepHistory: true, // panel saves conversations to chat history (Settings)
 };
 
 let workingTabId = null;

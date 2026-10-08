@@ -21,6 +21,7 @@ Everything Periscope does, with a one-line way to show it. Use it as a checklist
 | **Queue** | A question sent while the agent answers waits and runs next; each can be sent now or removed | Send two questions back to back in Ask |
 | **Memory** | The agent keeps facts you want reused (a contact's details, preferences). Listed and deletable in Settings, stored only in this browser | "Remember that the team lead for Security is Ada Lovelace", then ask about it in a new chat |
 | **Conversations** | One conversation per tab, or one per window (Settings), so a chat can follow you across tabs | Turn on "One conversation for all tabs in this window" and switch tabs mid-chat |
+| **Chat history** | Chats are kept after you close a tab or restart Chrome. Open History in the header to search, reopen or delete them; Settings can turn it off or clear it. Stored only in this browser | Ask a question, click New chat, then open History and pick the earlier chat |
 | **Multi-tab work** | Act sees the open tabs, reads other tabs without switching, opens and closes its own | "Compare the playground and onboarding pages and list the fields both ask for" |
 | **New tabs** | When a link opens a new tab, the agent follows it and keeps working there | On the playground, Act: "Open Onboarding and tell me what it asks for" |
 | **Console and Network** | Console messages and every request since the page loaded, with "Ask Periscope" on a failed request | Open the Network view, pick the 500, click Ask Periscope |

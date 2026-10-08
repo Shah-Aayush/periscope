@@ -21,6 +21,7 @@
     </button>
     <div class="hdr-actions">
       <button type="button" class="icon-btn" id="new-chat" data-icon="add" aria-label="New chat" title="New chat"></button>
+      <button type="button" class="icon-btn" id="open-history" data-icon="time" aria-label="History" title="History"></button>
       <button type="button" class="icon-btn" id="open-settings" data-icon="settings" aria-label="Settings" title="Settings"></button>
     </div>
   </header>
@@ -117,6 +118,28 @@
     </section>
   </main>
 
+  <!-- History drawer -->
+  <aside class="drawer" id="history" hidden aria-labelledby="history-title" role="dialog" aria-modal="true">
+    <div class="drawer-hdr">
+      <h2 id="history-title">Chat history</h2>
+      <button type="button" class="icon-btn" id="close-history" data-icon="close" aria-label="Close history"></button>
+    </div>
+    <div class="drawer-body">
+      <div class="group">
+        <div class="inline-form">
+          <label class="sr-only" for="history-search">Search chats</label>
+          <input id="history-search" type="search" placeholder="Search chats" autocomplete="off">
+        </div>
+        <p class="helper history-note" id="history-note" role="status" hidden></p>
+      </div>
+      <ul class="history" id="history-list" aria-label="Past chats"></ul>
+      <div class="empty" id="history-empty" hidden>
+        <p class="empty-title" id="history-empty-title">No chats yet</p>
+        <p id="history-empty-text">Your conversations are kept here so you can come back to them.</p>
+      </div>
+    </div>
+  </aside>
+
   <!-- Settings drawer -->
   <aside class="drawer" id="settings" hidden aria-labelledby="settings-title" role="dialog" aria-modal="true">
     <div class="drawer-hdr">
@@ -172,6 +195,15 @@
         <ul class="chips memory" id="memory-list"></ul>
         <div class="row-actions">
           <button type="button" class="btn-tertiary sm" id="memory-clear" data-icon="trash">Clear all</button>
+        </div>
+      </section>
+
+      <section class="group">
+        <h3>Chat history</h3>
+        <label class="toggle"><input type="checkbox" id="set-history"><span class="toggle-ui" aria-hidden="true"></span><span>Keep chat history</span></label>
+        <p class="helper">Stored only in this browser.</p>
+        <div class="row-actions">
+          <button type="button" class="btn-tertiary sm" id="history-clear" data-icon="trash">Clear history</button>
         </div>
       </section>
 

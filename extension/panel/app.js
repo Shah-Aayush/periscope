@@ -12,6 +12,7 @@ import { renderMarkdown, escapeHtml as esc } from "./markdown.js";
 import { runAgent, ACTING } from "./agent.js";
 import { FOLLOW_UP_RULE, formatConversation, conversationSection } from "./conversation.js";
 import * as memory from "./memory.js";
+import * as history from "./history.js";
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -34,6 +35,7 @@ const state = {
   mode: "ask",
   // key (see threadKey) -> { key, tabId (tab threads) or windowId (window threads), messages: [{ role, text, steps? }],
   //            el, busy: AbortController?, kind: "ask"|"act"?, confirm: resolver?,
+  //            convoId (the chat history entry it is saved to), convoCreated, page: { title, url }?, histSig,
   //            queue: [{ text, mode, opts }], steer: string[], onSteer: fn? }
   // A run belongs to its conversation: other tabs stay free, and Stop only stops this one's run.
   // Messages sent while a run is going either steer it (Act) or wait in the queue.
@@ -214,7 +216,9 @@ async function refreshTab() {
     state.logs = { tabId: tab.id, console: [], network: [] };
     send({ type: "get_logs", tabId: tab.id });
   }
-  showThread(cur());
+  const th = cur();
+  if (tab) th.page = { title: tab.title ?? "", url: tab.url ?? "" };
+  showThread(th);
 }
 
 // ── Conversations: one per tab, or one per window (setting) ──────────────────
@@ -224,8 +228,10 @@ function threadKey() { return state.settings.chatScope === "window" ? `w${state.
 
 function applySettings(settings) {
   const was = threadKey();
+  const kept = state.settings.keepHistory !== false;
   state.settings = settings;
   if (threadKey() !== was) showThread(cur()); // applies to the next messages; nothing is moved
+  if (!kept && settings.keepHistory !== false) scheduleHistory(); // turned back on: save what is on screen
 }
 
 function thread(key) {
@@ -237,7 +243,7 @@ function thread(key) {
     el.dataset.key = key;
     el.hidden = true;
     $("#messages").appendChild(el);
-    th = { key, tabId: win ? null : key, windowId: win ? Number(key.slice(1)) : null, messages: [], el, busy: null, kind: null, queue: [], steer: [] };
+    th = { key, tabId: win ? null : key, windowId: win ? Number(key.slice(1)) : null, messages: [], el, busy: null, kind: null, queue: [], steer: [], convoId: null, convoCreated: null, page: null, histSig: null };
     state.threads.set(key, th);
   }
   return th;
@@ -279,6 +285,7 @@ function linkThread(tabId, th) {
 function dropThread(tabId) {
   const th = state.threads.get(tabId);
   if (!th) return;
+  flushHistory(); // the last answer may not be saved yet
   state.threads.delete(tabId);
   // Still shown in another tab (see linkThread): keep it, and its run, going.
   if (![...state.threads.values()].includes(th)) {
@@ -406,6 +413,7 @@ $$(".switcher [data-mode]").forEach((b) => b.addEventListener("click", () => set
 
 function addMessage(m, th = cur()) {
   if (!th.messages.length) th.el.innerHTML = "";
+  if (!th.convoId) { th.convoId = newConvoId(); th.convoCreated = Date.now(); }
   th.messages.push(m);
   const idx = th.messages.length - 1;
   const el = document.createElement("div");
@@ -493,23 +501,53 @@ function finishRun(th, controller) {
   if (!controller.signal.aborted || th.skipToQueue) { th.skipToQueue = false; drain(th); }
 }
 
-// Conversations survive closing and reopening the panel (session storage).
+const newConvoId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+
+// Conversations survive closing and reopening the panel (session storage, open
+// tabs only) and are also kept in chat history (local storage, see history.js).
 function persist() {
   const all = {};
   for (const th of [...new Set(state.threads.values())].slice(-20)) {
-    if (th.messages.length) all[th.key] = th.messages.slice(-40).map((m) => ({ role: m.role, text: m.text, steps: m.steps }));
+    if (th.messages.length) all[th.key] = { id: th.convoId, created: th.convoCreated, messages: th.messages.slice(-40).map((m) => ({ role: m.role, text: m.text, steps: m.steps })) };
   }
   chrome.storage.session.set({ periscopeThreads: all }).catch(() => {});
+  scheduleHistory();
 }
+
+let historyTimer = null;
+// Streaming changes the reply often; write to history once things settle.
+function scheduleHistory() {
+  if (!historyTimer) historyTimer = setTimeout(flushHistory, 500);
+}
+
+/** Save every conversation that changed since it was last saved. */
+function flushHistory() {
+  clearTimeout(historyTimer);
+  historyTimer = null;
+  if (state.settings.keepHistory === false) return;
+  const entries = [];
+  for (const th of new Set(state.threads.values())) {
+    if (!th.messages.length || !th.convoId) continue;
+    const entry = history.toEntry(th, th.page);
+    const sig = JSON.stringify(entry.messages);
+    if (sig === th.histSig) continue;
+    th.histSig = sig;
+    entries.push(entry);
+  }
+  if (entries.length) history.save(...entries).catch(() => {});
+}
+addEventListener("pagehide", flushHistory);
 
 async function restore() {
   const r = await chrome.storage.session.get("periscopeThreads").catch(() => ({}));
   const open = new Set((await chrome.tabs.query({})).map((t) => t.id));
   const windows = new Set((await chrome.windows.getAll()).map((w) => w.id));
-  for (const [k, msgs] of Object.entries(r.periscopeThreads ?? {})) {
+  for (const [k, saved] of Object.entries(r.periscopeThreads ?? {})) {
+    const msgs = Array.isArray(saved) ? saved : (saved?.messages ?? []);
     const key = k.startsWith("w") ? k : Number(k);
     if (!(typeof key === "string" ? windows.has(Number(k.slice(1))) : open.has(key))) continue;
     const th = thread(key);
+    if (!Array.isArray(saved) && saved.id) { th.convoId = saved.id; th.convoCreated = saved.created ?? null; } // keep writing to the same history entry
     for (const m of msgs) {
       const el = addMessage({ ...m }, th);
       if (m.role === "assistant") renderReplyBody(el, m);
@@ -545,7 +583,9 @@ $("#new-chat").addEventListener("click", () => {
   endChatSession(th); // a new chat starts a new CLI session
   th.busy?.abort();
   renderQueue(th);
+  flushHistory(); // the chat that ends here stays in history
   th.messages = [];
+  th.convoId = th.convoCreated = th.histSig = null;
   th.el.innerHTML = "";
   persist();
   renderWelcomeIfEmpty(th);
@@ -808,12 +848,15 @@ function onActivity(evt) {
   if (evt.kind === "paused") { state.paused = evt.paused; renderStatus(); renderBanners(); renderActivity(); }
 }
 
-function timeAgo(ts) {
+function timeAgo(ts, long = false) {
   const s = Math.round((Date.now() - ts) / 1000);
   if (s < 5) return "now";
   if (s < 60) return `${s}s ago`;
-  if (s < 3600) return `${Math.round(s / 60)}m ago`;
-  return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (s < 3600) return long ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 60)}m ago`;
+  if (!long) return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  if (s < 7 * 86400) return `${Math.round(s / 86400)} d ago`;
+  return new Date(ts).toLocaleDateString([], { month: "short", day: "numeric", year: s > 300 * 86400 ? "numeric" : undefined });
 }
 
 function renderActivity() {
@@ -941,6 +984,83 @@ $("#network-ask").addEventListener("click", () => askAboutRequest());
 $("#console-list").addEventListener("click", (e) => { const b = e.target.closest("[data-ask-console]"); if (b) { const f = state.consoleFilter; const list = state.logs.console.filter((x) => f === "all" || x.level === f).slice(-300); askAboutErrors(list[+b.dataset.askConsole]); } });
 $("#network-list").addEventListener("click", (e) => { const b = e.target.closest("[data-ask-request]"); if (b) askAboutRequest(b.dataset.askRequest); });
 
+// ── Chat history ─────────────────────────────────────────────────────────────
+
+let historyList = [];
+
+function openHistory() {
+  flushHistory(); // so the chat on screen is in the list
+  $("#history").hidden = false;
+  $("#history-search").value = "";
+  setHistoryNote("");
+  renderHistory();
+  $("#history-search").focus();
+}
+function closeHistory() { $("#history").hidden = true; $("#open-history").focus(); }
+$("#open-history").addEventListener("click", openHistory);
+$("#close-history").addEventListener("click", closeHistory);
+$("#history-search").addEventListener("input", () => renderHistory(false));
+
+function setHistoryNote(text) { const n = $("#history-note"); n.textContent = text; n.hidden = !text; }
+
+// reload = false: only filter what is already loaded.
+async function renderHistory(reload = true) {
+  if (reload) historyList = await history.load();
+  $("#history-clear").hidden = !historyList.length;
+  if ($("#history").hidden) return;
+  const list = history.search(historyList, $("#history-search").value);
+  $("#history-list").innerHTML = list.map((e) => {
+    const meta = [history.pageLabel(e), timeAgo(e.updatedAt, true)].filter(Boolean).join(" · ");
+    return `<li><button type="button" class="history-open" data-history-open="${esc(e.id)}"><span class="history-title">${esc(e.title)}</span><span class="history-meta">${esc(meta)}</span></button><button type="button" class="icon-btn sm" data-history-delete="${esc(e.id)}" aria-label="Delete chat: ${esc(e.title)}" title="Delete">${icon("trash", 16)}</button></li>`;
+  }).join("");
+  $("#history-empty").hidden = list.length > 0;
+  const none = !historyList.length;
+  $("#history-empty-title").textContent = none ? "No chats yet" : "No matches";
+  $("#history-empty-text").textContent = none
+    ? (state.settings.keepHistory === false ? "Keep chat history is off, so new chats are not saved." : "Your conversations are kept here so you can come back to them.")
+    : "Try other words.";
+}
+
+$("#history-list").addEventListener("click", (e) => {
+  const open = e.target.closest("[data-history-open]");
+  const del = e.target.closest("[data-history-delete]");
+  if (open) openConversation(open.dataset.historyOpen);
+  if (del) { forgetConversations(del.dataset.historyDelete); history.remove(del.dataset.historyDelete); }
+});
+
+/** Chats on screen stop pointing at a deleted history entry (all of them when no id is given). If they get new messages they are saved as a new entry. */
+function forgetConversations(id) {
+  for (const th of state.threads.values()) if (!id || th.convoId === id) th.convoId = th.convoCreated = th.histSig = null;
+  clearTimeout(historyTimer);
+  historyTimer = null;
+}
+
+/** Show a saved conversation in this tab's (or window's) chat slot and carry on from it. */
+async function openConversation(id) {
+  const th = cur();
+  if (th.busy) { setHistoryNote("This chat is still answering. Wait for it or press Stop first."); return; }
+  const entry = (await history.load()).find((e) => e.id === id);
+  if (!entry) { renderHistory(); return; }
+  if ([...state.threads.values()].some((t) => t !== th && t.convoId === id)) { setHistoryNote("That chat is open in another tab."); return; }
+  flushHistory(); // keep what is on screen
+  th.queue = [];
+  renderQueue(th);
+  endChatSession(th); // the CLI starts fresh; conversationSoFar() carries the earlier turns
+  th.messages = [];
+  th.el.innerHTML = "";
+  th.convoId = entry.id;
+  th.convoCreated = entry.createdAt;
+  for (const m of entry.messages) {
+    const steps = m.steps?.map((s) => (s.status === "running" ? { ...s, status: "fail" } : s)); // it was cut off
+    const msg = steps ? { ...m, steps } : { ...m };
+    const el = addMessage(msg, th);
+    if (m.role === "assistant") renderReplyBody(el, msg);
+  }
+  th.histSig = JSON.stringify(history.toEntry(th, th.page).messages); // opening is not a change
+  closeHistory();
+  showView("chat");
+}
+
 // ── Settings ─────────────────────────────────────────────────────────────────
 
 function openSettings() { $("#settings").hidden = false; renderSettings(); $("#close-settings").focus(); }
@@ -948,7 +1068,11 @@ function closeSettings() { $("#settings").hidden = true; $("#open-settings").foc
 $("#open-settings").addEventListener("click", openSettings);
 $("#status").addEventListener("click", openSettings);
 $("#close-settings").addEventListener("click", closeSettings);
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#settings").hidden) closeSettings(); });
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (!$("#settings").hidden) closeSettings();
+  else if (!$("#history").hidden) closeHistory();
+});
 
 function renderSettings() {
   const n = state.native;
@@ -968,7 +1092,9 @@ function renderSettings() {
   $("#set-group").checked = s.groupTabs !== false;
   $("#set-group-only").checked = !!s.groupOnly;
   $("#set-window-chat").checked = s.chatScope === "window";
+  $("#set-history").checked = s.keepHistory !== false;
   renderMemory();
+  renderHistory();
   $("#blocked-list").innerHTML = (s.blockedSites ?? []).map((h) => `<li>${esc(h)}<button type="button" data-unblock="${esc(h)}" aria-label="Unblock ${esc(h)}">${icon("close", 12)}</button></li>`).join("");
   const link = (url, text) => `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(text)}</a>`;
   const c = state.credit;
@@ -984,7 +1110,11 @@ async function renderMemory() {
   $("#memory-list").innerHTML = items.map((it) => `<li><span>${esc(it.text)}</span><button type="button" data-forget="${esc(it.id)}" aria-label="Delete this memory">${icon("close", 12)}</button></li>`).join("");
   $("#memory-clear").hidden = !items.length;
 }
-chrome.storage.onChanged.addListener((changes, area) => { if (area === "local" && changes[memory.MEMORY_KEY]) renderMemory(); });
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local") return;
+  if (changes[memory.MEMORY_KEY]) renderMemory();
+  if (changes[history.HISTORY_KEY]) renderHistory();
+});
 
 const saveSetting = (patch) => send({ type: "settings_set", patch });
 $$('input[name="ideAccess"]').forEach((r) => r.addEventListener("change", () => saveSetting({ ideAccess: r.value })));
@@ -995,6 +1125,11 @@ $("#set-front").addEventListener("change", (e) => saveSetting({ bringToFront: e.
 $("#set-group").addEventListener("change", (e) => saveSetting({ groupTabs: e.target.checked }));
 $("#set-group-only").addEventListener("change", (e) => saveSetting({ groupOnly: e.target.checked }));
 $("#set-window-chat").addEventListener("change", (e) => saveSetting({ chatScope: e.target.checked ? "window" : "tab" }));
+$("#set-history").addEventListener("change", (e) => saveSetting({ keepHistory: e.target.checked }));
+$("#history-clear").addEventListener("click", () => {
+  forgetConversations();
+  history.clear();
+});
 $("#memory-list").addEventListener("click", (e) => { const b = e.target.closest("[data-forget]"); if (b) memory.remove(b.dataset.forget); });
 $("#memory-clear").addEventListener("click", () => memory.clear());
 function addBlocked(host) {
