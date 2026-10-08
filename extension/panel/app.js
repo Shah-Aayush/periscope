@@ -363,6 +363,13 @@ function dropThread(tabId) {
 }
 
 /** Tell the service worker about this conversation's task. */
+/** A desktop notification, only when the user is not looking at this panel. */
+function notifyUser(th, title, text) {
+  if (document.visibilityState === "visible" && document.hasFocus()) return;
+  const plain = String(text ?? "").replace(/[*_`#>]/g, "").replace(/\s+/g, " ").trim();
+  send({ type: "notify", title, message: plain.slice(0, 200), tabId: th.agentTab ?? (th.windowId == null ? th.tabId : null) });
+}
+
 function taskUpdate(th, info) {
   const owner = ownerKey(th);
   if (owner) send({ type: "task_update", owner, ...info });
@@ -454,8 +461,14 @@ function renderBanners() {
 
 // ── Tabs ─────────────────────────────────────────────────────────────────────
 
+let lastDevView = null;
+
 function showView(view) {
   state.view = view;
+  const dev = view !== "chat";
+  if (dev) lastDevView = view;
+  $(".tabs").hidden = !dev;
+  $("#open-devtools").setAttribute("aria-pressed", String(dev));
   for (const t of $$(".tab")) {
     const on = t.dataset.view === view;
     t.setAttribute("aria-selected", on); t.tabIndex = on ? 0 : -1;
@@ -465,6 +478,12 @@ function showView(view) {
   if (view === "chat") $("#input").focus();
 }
 
+$("#open-devtools").addEventListener("click", () => {
+  if (state.view !== "chat") { showView("chat"); return; }
+  // Errors on the page are what a developer most likely came for.
+  const errors = !$("#count-console").hidden ? "console" : !$("#count-network").hidden ? "network" : null;
+  showView(errors ?? lastDevView ?? "activity");
+});
 $(".tabs").addEventListener("click", (e) => { const t = e.target.closest(".tab"); if (t) showView(t.dataset.view); });
 $(".tabs").addEventListener("keydown", (e) => {
   if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return;
@@ -492,10 +511,9 @@ function renderWelcomeIfEmpty(th = cur()) {
   if (th.el.dataset.welcome === kind && th.el.querySelector(".welcome")) return;
   th.el.dataset.welcome = kind;
   th.el.innerHTML = `<div class="welcome">
-    <div class="welcome-hero"><img src="${AVATAR}" alt=""><div><h1>Hi, I'm ${esc(state.profile.assistant)}.</h1></div></div>
-    <p>${onPage ? "I can read this page, answer questions about it, and do things in it for you." : "Open any web page and I can read it, answer questions, and do things in it for you."}
-    <strong>Ask</strong> to get answers. <strong>Act</strong> to let me click and type, with a visible cursor.</p>
-    <div class="tiles">${SUGGESTIONS.map((s, i) => `<button type="button" class="tile" data-suggest="${i}">${icon(s.icon, 20)}<strong>${s.title}</strong><span>${s.sub}</span><span class="tag ${s.mode === "act" ? "purple" : "blue"}">${s.mode === "act" ? "Act" : "Ask"}</span></button>`).join("")}</div>
+    <div class="welcome-hero"><img src="${AVATAR}" alt=""><h1>What can I do for you?</h1></div>
+    <p>${onPage ? "<strong>Ask</strong> about this page, or switch to <strong>Act</strong> and I'll click and type for you." : "Open any web page. <strong>Ask</strong> about it, or switch to <strong>Act</strong> and I'll click and type for you."}</p>
+    <div class="tiles">${SUGGESTIONS.map((s, i) => `<button type="button" class="tile" data-suggest="${i}">${icon(s.icon, 16)}<span class="tile-text"><strong>${s.title}</strong><span>${s.sub}</span></span><span class="tag ${s.mode === "act" ? "purple" : "blue"}">${s.mode === "act" ? "Act" : "Ask"}</span></button>`).join("")}</div>
   </div>`;
 }
 
@@ -533,7 +551,8 @@ function addMessage(m, th = cur()) {
   th.messages.push(m);
   const idx = th.messages.length - 1;
   const el = document.createElement("div");
-  el.className = `msg ${m.role}`;
+  el.className = `msg ${m.role} enter`;
+  el.addEventListener("animationend", () => el.classList.remove("enter"), { once: true });
   el.dataset.idx = idx;
   if (m.role === "user") el.textContent = m.text;
   else el.innerHTML = `<div class="who"><img src="${AVATAR}" alt="">${esc(state.profile.assistant)}</div><div class="body"></div><div class="actions"><button type="button" data-copy-msg="${idx}">${icon("copy", 12)}Copy</button></div>`;
@@ -571,13 +590,12 @@ function renderComposer() {
   const steering = busy && th.kind === "act" && state.mode === "act";
   const label = !busy ? "Send" : steering ? "Steer" : "Queue";
   $("#send").setAttribute("aria-label", label);
-  $("#send").title = label;
   $("#stop").hidden = !busy;
   const who = state.profile.assistant;
-  $("#hint").textContent = !busy ? "Enter to send" : steering ? "Enter to steer, Alt+Enter to queue" : "Enter to queue";
-  $("#hint").title = !busy ? "Shift+Enter for a new line"
-    : steering ? `Enter sends it to ${who} now; ${who} reads it before its next step. Alt+Enter keeps it for after this task.`
-    : "It runs when the current answer finishes.";
+  $("#hint").textContent = !busy ? ""
+    : steering ? `Enter sends it to ${who} now, before its next step. Alt+Enter keeps it for after this task.`
+    : "Enter queues it: it runs when the current answer finishes.";
+  $("#send").title = !busy ? "Send (Enter). Shift+Enter for a new line" : label;
   renderQueue(th);
 }
 
@@ -694,8 +712,16 @@ async function restore() {
 
 function renderReplyBody(el, m) {
   const body = el.querySelector(".body");
-  const steps = m.steps?.length ? `<ol class="steps">${m.steps.map(stepHtml).join("")}</ol>` : "";
-  body.innerHTML = steps + renderMarkdown(m.text ?? "");
+  body.innerHTML = stepsHtml(m.steps, true) + renderMarkdown(m.text ?? "");
+}
+
+/** The steps of an Act reply: all of them while it runs, folded into one line once it is done. */
+function stepsHtml(steps = [], done = false) {
+  if (!steps.length) return "";
+  const list = `<ol class="steps">${steps.map(stepHtml).join("")}</ol>`;
+  if (!done || steps.length < 3) return list;
+  const failed = steps.filter((x) => x.status === "fail").length;
+  return `<details class="steps-fold"><summary>${icon("chevronRight", 12)}<span>${steps.length} steps${failed ? ` · ${failed} failed` : ""}</span></summary>${list}</details>`;
 }
 
 function stepHtml(s) {
@@ -861,9 +887,10 @@ async function runAct(task, th = cur()) {
   send({ type: "task_update", owner, status: "running", tabId, ...(fresh ? { task } : {}) });
   th.agentTab = tabId;
   let extra = ""; // the thinking line or the confirm card under the steps
+  let ended = false;
   const render = (x) => {
     if (x !== undefined) extra = x;
-    body.innerHTML = `<ol class="steps">${m.steps.map(stepHtml).join("")}</ol>${extra}${m.text ? renderMarkdown(m.text) : ""}`;
+    body.innerHTML = `${stepsHtml(m.steps, ended)}${extra}${m.text ? renderMarkdown(m.text) : ""}`;
     scrollDown();
   };
   // Steering: what the user sends while this runs is shown as a step and read
@@ -922,6 +949,7 @@ async function runAct(task, th = cur()) {
       takeSteer,
       confirm: (s) => new Promise((resolve) => {
         taskUpdate(th, { status: "waiting" });
+        notifyUser(th, `${state.profile.assistant} needs your OK`, `${describeAction(s.tool, s.args)}${th.title ? ` (${th.title})` : ""}`);
         th.confirm = (ok) => { taskUpdate(th, { status: "running" }); resolve(ok); };
         render(`<div class="confirm"><p>${esc(state.profile.assistant)} wants to <strong>${esc(describeAction(s.tool, s.args))}</strong>.${s.thought ? ` ${esc(s.thought)}` : ""}</p><div class="row-actions"><button type="button" class="btn-primary sm" data-confirm="yes">Allow</button><button type="button" class="btn-secondary sm" data-confirm="no">Stop</button></div></div>`);
       }),
@@ -941,10 +969,13 @@ async function runAct(task, th = cur()) {
     else if (result.ask) m.text = `**${state.profile.assistant} needs your input:** ${result.ask}`;
     else if (result.stopped) m.text = "_Stopped._";
     else if (result.error) m.text = `**Could not finish:** ${result.error}`;
+    ended = true;
     taskUpdate(th, { status: result.ask ? "waiting" : "done" });
+    if (!result.stopped) notifyUser(th, result.ask ? `${state.profile.assistant} needs you${th.title ? `: ${th.title}` : ""}` : result.done ? `${state.profile.assistant} finished${th.title ? `: ${th.title}` : ""}` : `${state.profile.assistant} could not finish${th.title ? `: ${th.title}` : ""}`, result.ask ?? result.done ?? result.error);
     render("");
   } catch (err) {
     m.text = err.name === "AbortError" ? "_Stopped._" : `**Could not finish:** ${err.message}`;
+    ended = true;
     taskUpdate(th, { status: "done" });
     render("");
   } finally {
@@ -1095,6 +1126,8 @@ function renderCounts() {
   const newActivity = state.view === "activity" ? 0 : Math.max(0, state.activity.size - seenActivity);
   setCount("#count-console", errors);
   setCount("#count-network", failed);
+  $("#dev-dot").hidden = !(errors || failed);
+  $("#open-devtools").title = errors || failed ? `Developer tools: ${[errors && `${errors} console error${errors === 1 ? "" : "s"}`, failed && `${failed} failed request${failed === 1 ? "" : "s"}`].filter(Boolean).join(", ")}` : "Developer tools";
   const ca = $("#count-activity");
   ca.hidden = !(running || newActivity);
   ca.textContent = running ? "•" : newActivity > 99 ? "99+" : newActivity;
@@ -1252,6 +1285,7 @@ function renderSettings() {
   const s = state.settings;
   for (const r of $$('input[name="ideAccess"]')) r.checked = r.value === (s.ideAccess ?? "full");
   $("#set-confirm").checked = !!s.confirmActions;
+  $("#set-notify").checked = s.notify !== false;
   $("#set-cursor").checked = s.showCursor !== false;
   $("#set-scripts").checked = s.allowScripts !== false;
   $("#set-background").checked = s.backgroundWork !== false;
@@ -1286,6 +1320,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 const saveSetting = (patch) => send({ type: "settings_set", patch });
 $$('input[name="ideAccess"]').forEach((r) => r.addEventListener("change", () => saveSetting({ ideAccess: r.value })));
 $("#set-confirm").addEventListener("change", (e) => saveSetting({ confirmActions: e.target.checked }));
+$("#set-notify").addEventListener("change", (e) => saveSetting({ notify: e.target.checked }));
 $("#set-cursor").addEventListener("change", (e) => saveSetting({ showCursor: e.target.checked }));
 $("#set-scripts").addEventListener("change", (e) => saveSetting({ allowScripts: e.target.checked }));
 $("#set-background").addEventListener("change", (e) => saveSetting({ backgroundWork: e.target.checked }));

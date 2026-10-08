@@ -24,6 +24,50 @@ function broadcast(msg) {
 }
 
 native.onNativeState((s) => broadcast({ type: "native_state", state: s }));
+
+// ── Desktop notifications ────────────────────────────────────────────────────
+// For things the user would otherwise miss: a task finished or waiting while
+// they are in another window, or an agent that cannot see a minimized Chrome.
+
+const notifyTargets = new Map(); // notification id -> { tabId, windowId }
+const lastNotice = new Map(); // kind -> time, so one problem is not announced over and over
+
+async function notify({ id, kind, title, message, tabId, windowId, button }) {
+  if ((await tools.getSettings()).notify === false) return;
+  if (kind) {
+    if (Date.now() - (lastNotice.get(kind) ?? 0) < 120000) return;
+    lastNotice.set(kind, Date.now());
+  }
+  const nid = id ?? `periscope-${Date.now()}`;
+  notifyTargets.set(nid, { tabId, windowId });
+  chrome.notifications.create(nid, {
+    type: "basic", iconUrl: "icons/icon128.png", title, message, priority: 1,
+    ...(button ? { buttons: [{ title: button }] } : {}),
+  }, () => void chrome.runtime.lastError);
+}
+
+async function showTarget(nid) {
+  const t = notifyTargets.get(nid);
+  notifyTargets.delete(nid);
+  chrome.notifications.clear(nid);
+  if (!t) return;
+  const tab = t.tabId != null ? await chrome.tabs.get(t.tabId).catch(() => null) : null;
+  const windowId = tab?.windowId ?? t.windowId;
+  if (tab) await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+  if (windowId != null) {
+    const w = await chrome.windows.get(windowId).catch(() => null);
+    await chrome.windows.update(windowId, w?.state === "minimized" ? { state: "normal", focused: true } : { focused: true }).catch(() => {});
+  }
+}
+chrome.notifications.onClicked.addListener(showTarget);
+chrome.notifications.onButtonClicked.addListener((nid) => showTarget(nid));
+chrome.notifications.onClosed.addListener((nid) => notifyTargets.delete(nid));
+
+tools.onNotice(async (n) => {
+  if (n.kind !== "minimized") return;
+  const { agentShort } = await tools.getBrand();
+  notify({ kind: "minimized", title: `${agentShort || "Your agent"} cannot see the page`, message: "Chrome is minimized, so it draws nothing and screenshots are not possible. Restore Chrome; it can stay behind your other windows.", windowId: n.windowId, tabId: n.tabId, button: "Show Chrome" });
+});
 tools.tasks.onChange((list) => broadcast({ type: "tasks", tasks: list }));
 tools.onActivity((evt) => {
   broadcast({ type: "activity", evt });
@@ -100,6 +144,9 @@ async function handlePanelMessage(port, msg) {
       reply({ type: "tool_result", id: msg.id, result });
       return;
     }
+    case "notify":
+      await notify({ title: String(msg.title ?? "").slice(0, 120), message: String(msg.message ?? "").slice(0, 300), tabId: msg.tabId ?? null, button: "Show" });
+      return;
     case "task_update":
       // The panel sends the task's first request; its first words name the tab group.
       await tools.updateTask(msg.owner, { title: msg.title ?? (msg.task ? tools.tasks.shortTitle(msg.task) : undefined), status: msg.status, tabId: msg.tabId });

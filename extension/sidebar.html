@@ -22,12 +22,14 @@
     <div class="hdr-actions">
       <button type="button" class="icon-btn" id="new-chat" data-icon="add" aria-label="New chat" title="New chat"></button>
       <button type="button" class="icon-btn" id="open-history" data-icon="time" aria-label="History" title="History"></button>
+      <button type="button" class="icon-btn dev-btn" id="open-devtools" data-icon="terminal" aria-label="Developer tools: activity, console and network" title="Developer tools" aria-pressed="false"><span class="dev-dot" id="dev-dot" hidden></span></button>
       <button type="button" class="icon-btn" id="open-settings" data-icon="settings" aria-label="Settings" title="Settings"></button>
     </div>
   </header>
 
-  <nav class="tabs" role="tablist" aria-label="Periscope views">
-    <button type="button" role="tab" class="tab" id="tab-chat" data-view="chat" aria-selected="true" aria-controls="view-chat">Chat</button>
+  <!-- Developer tools: shown instead of the chat when opened from the header -->
+  <nav class="tabs" role="tablist" aria-label="Developer tools" hidden>
+    <button type="button" role="tab" class="tab back" id="tab-chat" data-view="chat" aria-selected="true" aria-controls="view-chat" aria-label="Back to chat" title="Back to chat"><span data-icon="close"></span></button>
     <button type="button" role="tab" class="tab" id="tab-activity" data-view="activity" aria-selected="false" aria-controls="view-activity" tabindex="-1">Activity<span class="count" id="count-activity" hidden></span></button>
     <button type="button" role="tab" class="tab" id="tab-console" data-view="console" aria-selected="false" aria-controls="view-console" tabindex="-1">Console<span class="count error" id="count-console" hidden></span></button>
     <button type="button" role="tab" class="tab" id="tab-network" data-view="network" aria-selected="false" aria-controls="view-network" tabindex="-1">Network<span class="count error" id="count-network" hidden></span></button>
@@ -41,24 +43,26 @@
       <div class="messages" id="messages" aria-live="polite"></div>
       <div class="composer">
         <div class="tasks" id="tasks" role="toolbar" aria-label="Tasks in this window" hidden></div>
-        <div class="context" id="context" title="">
-          <img class="context-icon" id="context-icon" alt="" width="16" height="16">
-          <span class="context-title" id="context-title">No page</span>
-        </div>
         <ol class="queue" id="queue" aria-label="Queued messages" hidden></ol>
-        <div class="field">
-          <label class="sr-only" for="input" data-t="Message {assistant}">Message</label>
-          <textarea id="input" rows="1" placeholder="Ask about this page" style="overflow-y:hidden"></textarea>
-        </div>
-        <div class="composer-row">
-          <div class="switcher" role="radiogroup" aria-label="Mode">
-            <button type="button" role="radio" class="switch" data-mode="ask" aria-checked="true" data-t-title="{assistant} answers questions about the page">Ask</button>
-            <button type="button" role="radio" class="switch" data-mode="act" aria-checked="false" data-t-title="{assistant} clicks, types and navigates to do the task">Act</button>
+        <div class="composer-card">
+          <div class="field">
+            <label class="sr-only" for="input" data-t="Message {assistant}">Message</label>
+            <textarea id="input" rows="1" placeholder="Ask about this page" style="overflow-y:hidden"></textarea>
           </div>
-          <span class="hint" id="hint" title="Shift+Enter for a new line">Enter to send</span>
-          <button type="button" class="btn-primary icon-only" id="send" data-icon="send" aria-label="Send"></button>
-          <button type="button" class="btn-danger icon-only" id="stop" data-icon="stop" aria-label="Stop" hidden></button>
+          <div class="composer-row">
+            <div class="context" id="context" title="">
+              <img class="context-icon" id="context-icon" alt="" width="16" height="16">
+              <span class="context-title" id="context-title">No page</span>
+            </div>
+            <div class="switcher" role="radiogroup" aria-label="Mode">
+              <button type="button" role="radio" class="switch" data-mode="ask" aria-checked="true" data-t-title="{assistant} answers questions about the page">Ask</button>
+              <button type="button" role="radio" class="switch" data-mode="act" aria-checked="false" data-t-title="{assistant} clicks, types and navigates to do the task">Act</button>
+            </div>
+            <button type="button" class="send-btn" id="send" data-icon="send" aria-label="Send" title="Send (Enter). Shift+Enter for a new line"></button>
+            <button type="button" class="send-btn stop" id="stop" data-icon="stop" aria-label="Stop" title="Stop" hidden></button>
+          </div>
         </div>
+        <p class="hint" id="hint" aria-live="polite"></p>
       </div>
     </section>
 
@@ -170,6 +174,7 @@
       <section class="group">
         <h3>Behaviour</h3>
         <label class="toggle"><input type="checkbox" id="set-confirm"><span class="toggle-ui" aria-hidden="true"></span><span>Ask me before each action in Act mode</span></label>
+        <label class="toggle"><input type="checkbox" id="set-notify"><span class="toggle-ui" aria-hidden="true"></span><span>Notify me when a task finishes or needs me while I am in another window</span></label>
         <label class="toggle"><input type="checkbox" id="set-cursor"><span class="toggle-ui" aria-hidden="true"></span><span data-t="Show {assistant}'s cursor on the page">Show the cursor on the page</span></label>
         <label class="toggle"><input type="checkbox" id="set-background"><span class="toggle-ui" aria-hidden="true"></span><span data-t="Work in the background: {assistant} and {agent} never bring Chrome to the front">Work in the background without bringing Chrome to the front</span></label>
         <label class="toggle"><input type="checkbox" id="set-group"><span class="toggle-ui" aria-hidden="true"></span><span>Give each task its own tab group</span></label>

@@ -1,5 +1,13 @@
 # Changelog
 
+## 5.10.0
+
+- **A cleaner panel.** The chat is the only main view. Activity, Console and Network moved behind one developer tools button in the header, which shows a red dot when the page has errors and opens at them.
+- **One message box.** Your message, the page, Ask or Act, and Send now sit together in one card. Tips about Enter appear only while a task is running, when they matter.
+- **Finished tasks fold their steps** into one line ("5 steps") that opens with a click, so the answer is what you see first.
+- **A calmer look.** A light header, a status dot that only shows text when something needs attention, softer corners, compact suggestions, and short, smooth animations (none when your system asks for reduced motion).
+- **Notifications.** When an Act task finishes or needs you while you are in another window, Chrome shows a notification; click it to go back to the task. When your coding agent asks for a screenshot while Chrome is minimized, you get a notification with a "Show Chrome" button. Turn them off in Settings ("Notify me when a task finishes or needs me"). Chrome lists this as "Display notifications".
+
 ## 5.9.0
 
 - **Faster Act.** The agent can now take several steps on a page in one go, for example fill a form, submit it and wait for the confirmation, and looks at the page again only when something changes. A task like that now needs two model calls instead of four.

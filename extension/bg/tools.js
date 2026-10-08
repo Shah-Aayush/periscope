@@ -30,6 +30,7 @@ const DEFAULT_SETTINGS = {
   chatScope: "tab", // panel conversations: "tab" (one per tab) | "window" (one for all tabs in the window)
   keepHistory: true, // panel saves conversations to chat history (Settings)
   maxSteps: 60, // most steps one Act task may take; 0 = no limit
+  notify: true, // desktop notification when a task finishes or needs the user while they are elsewhere
 };
 
 let workingTabId = null;
@@ -83,6 +84,11 @@ export async function setPaused(p) {
 }
 
 export function getActivity() { return activity.slice(); }
+
+const noticeListeners = new Set();
+/** Something the user should hear about even when the panel is not in view (see background.js). */
+export function onNotice(fn) { noticeListeners.add(fn); }
+function notice(n) { for (const fn of noticeListeners) { try { fn(n); } catch {} } }
 export function onActivity(fn) { activityListeners.add(fn); }
 function notifyActivity(evt) { for (const fn of activityListeners) { try { fn(evt); } catch {} } }
 
@@ -674,7 +680,7 @@ const tools = {
     return text(`Scrolled ${dir}. Now at ${after.scroll.y}px of ${max}px${after.scroll.y >= max - 2 ? " (bottom of page)" : after.scroll.y <= 0 ? " (top of page)" : ""}.`);
   },
 
-  async browser_screenshot(args) {
+  async browser_screenshot(args, _settings, source) {
     const tab = await resolveTab(args);
     let data, mime = "image/jpeg", note = "";
     const scriptable = !RESTRICTED.test(tab.url || "") && !STORE.test(tab.url || "");
@@ -713,7 +719,11 @@ const tools = {
           try {
             data = await cdp.screenshot(tab.id, { hidden: !visible || !(await onScreen(tab.id)), ...(minimized ? { timeoutMs: 6000 } : {}) });
           } catch (err) {
-            if (minimized && err instanceof cdp.CdpTimeout) throw new ToolError(MINIMIZED_SHOT);
+            if (minimized && err instanceof cdp.CdpTimeout) {
+              // The agent is told; tell the user too, who is likely in their editor.
+              if (source === "ide") notice({ kind: "minimized", windowId: tab.windowId, tabId: tab.id });
+              throw new ToolError(MINIMIZED_SHOT);
+            }
             throw err;
           }
         }

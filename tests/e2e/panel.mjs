@@ -60,6 +60,8 @@ try {
   const sw = (await (await fetch(`http://127.0.0.1:${chrome.port}/json/list`)).json()).find((t) => t.type === "service_worker" && t.url.includes(EXT_ID));
   const swc = await cdpConnect(sw.webSocketDebuggerUrl);
   const swEval = async (expr) => (await swc.send("Runtime.evaluate", { expression: `(async()=>{${expr}})()`, awaitPromise: true, returnByValue: true })).result.value;
+  // Desktop notifications are recorded instead of shown, so a test run does not pop up on the screen.
+  await swEval(`globalThis.__notes = []; chrome.notifications.create = (id, o, cb) => { __notes.push({ id, ...o }); cb?.(id); }; return 1;`);
   const winId = await swEval(`const [t] = await chrome.tabs.query({url:"http://127.0.0.1:8765/*"}); await chrome.windows.update(t.windowId,{left:0,top:0,width:1100,height:900}); return t.windowId;`);
   await swEval(`await chrome.windows.create({url: chrome.runtime.getURL("sidebar.html?window=${winId}"), type:"popup", width:420, height:900, left:1100, top:0}); return 1;`);
   await sleep(1200);
@@ -138,8 +140,11 @@ try {
     await swEval(`await chrome.tabs.remove(${other}); return 1;`);
   });
 
-  await check("Console tab shows the page's error with a badge", async () => {
-    await pv(`document.querySelector("#tab-console").click()`);
+  await check("Developer tools open from the header, at the page's errors", async () => {
+    // The chat is the only main view; the header button shows a dot when the page has errors.
+    expect(await pv(`return document.querySelector(".tabs").hidden && !document.querySelector("#dev-dot").hidden`), "the tools bar should be hidden and the error dot shown");
+    await pv(`document.querySelector("#open-devtools").click()`);
+    await waitFor(`!document.querySelector("#view-console").hidden && !document.querySelector(".tabs").hidden`, 3000);
     await sleep(300);
     const txt = await pv(`return document.querySelector("#console-list").innerText`);
     expect(txt.includes("Failed to load tickets") || txt.includes("missing-logo"), txt.slice(0, 300));

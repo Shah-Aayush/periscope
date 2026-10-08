@@ -428,6 +428,13 @@ try {
     const { targetInfos } = await b.send("Target.getTargets");
     const pt = targetInfos.find((t) => t.type === "page" && t.url.includes("/playground/"));
     const { windowId } = await b.send("Browser.getWindowForTarget", { targetId: pt.targetId });
+    // Record desktop notifications instead of showing them.
+    const swEval = async (expr) => {
+      const t = (await (await fetch(`http://127.0.0.1:${chrome.port}/json/list`)).json()).find((x) => x.type === "service_worker" && x.url.includes(EXT_ID));
+      const c = await cdpConnect(t.webSocketDebuggerUrl);
+      try { return (await c.send("Runtime.evaluate", { expression: `(async()=>{${expr}})()`, awaitPromise: true, returnByValue: true })).result.value; } finally { c.close(); }
+    };
+    await swEval(`globalThis.__notes = []; chrome.notifications.create = (id, o, cb) => { __notes.push({ id, ...o }); cb?.(id); }; return 1;`);
     await b.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "minimized" } });
     await sleep(1000);
     const timed = async (name, a) => { const t0 = Date.now(); const r = await mcp.callTool({ name, arguments: a }); return { r, ms: Date.now() - t0 }; };
@@ -443,6 +450,11 @@ try {
     expect(!snap.r.isError, textOf(snap.r));
     const { bounds } = await b.send("Browser.getWindowBounds", { windowId });
     expect(bounds.windowState === "minimized", `the window was brought back: ${bounds.windowState}`);
+    // When the screenshot could not be taken, the user hears about it too.
+    if (!image) {
+      const notes = await swEval(`return __notes`);
+      expect(notes.some((n) => /cannot see the page/.test(n.title) && n.buttons?.[0]?.title === "Show Chrome"), `no notification: ${JSON.stringify(notes)}`);
+    }
     b.close();
     return `screenshot ${shot.ms}ms (${image ? "image" : "says minimized"}); click ${click.ms}ms; window stayed minimized`;
   });

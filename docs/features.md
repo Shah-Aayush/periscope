@@ -25,9 +25,10 @@ Everything Periscope does, with a one-line way to show it. Use it as a checklist
 | **Chat history** | Chats are kept after you close a tab or restart Chrome. Open History in the header to search, reopen or delete them; Settings can turn it off or clear it. Stored only in this browser | Ask a question, click New chat, then open History and pick the earlier chat |
 | **Multi-tab work** | Act sees the open tabs, reads other tabs without switching, opens and closes its own | "Compare the playground and onboarding pages and list the fields both ask for" |
 | **New tabs** | When a link opens a new tab, the agent follows it and keeps working there | On the playground, Act: "Open Onboarding and tell me what it asks for" |
-| **Console and Network** | Console messages and every request since the page loaded, with "Ask Periscope" on a failed request | Open the Network view, pick the 500, click Ask Periscope |
+| **Developer tools** | Console messages and every request since the page loaded, with "Ask Periscope" on a failed request; a red dot on the header button means the page has errors | Click the developer tools button in the header, open Network, pick the 500, click Ask Periscope |
 | **Right-click** | "Ask Periscope about this element" or about the selected text | Right-click the broken image |
-| **Activity** | Every action taken, from the panel or an MCP client, with timings | Open the Activity view after an Act task |
+| **Activity** | Every action taken, from the panel or an MCP client, with timings (in developer tools) | Open developer tools, then Activity, after an Act task |
+| **Notifications** | A desktop notification when a task finishes or needs you while you are in another window, and when an MCP client cannot see a minimized Chrome | Start an Act task, switch to another app, wait for the notification and click it |
 
 ## From your AI agent (25 browser tools over MCP)
 
