@@ -15,11 +15,13 @@
  */
 
 const net = require("net");
+const os = require("os");
+const path = require("path");
 const { randomUUID } = require("crypto");
 const { bridgePath } = require("../shared/bridge-path");
 const { TOOLS, TOOL_TIMEOUTS } = require("./tools");
 
-const SERVER_VERSION = "5.7.0";
+const SERVER_VERSION = "5.8.0";
 const PIPE_PATH = bridgePath();
 const SUPPORTED_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -28,6 +30,13 @@ function debug(...parts) {
 }
 
 // ── Bridge client ────────────────────────────────────────────────────────────
+
+/** The workspace this server runs for (its folder name), or "" when started from home or a system folder. */
+function projectName() {
+  const cwd = path.resolve(process.env.PERISCOPE_PROJECT_DIR || process.cwd());
+  if (cwd === path.resolve(os.homedir()) || cwd === path.parse(cwd).root || /[\\/](system32|windows)$/i.test(cwd)) return "";
+  return path.basename(cwd).slice(0, 40);
+}
 
 let socket = null;
 let socketBuf = "";
@@ -40,7 +49,7 @@ function connectBridge() {
   s.on("connect", () => {
     socket = s;
     debug("connected to", PIPE_PATH);
-    s.write(JSON.stringify({ type: "hello", clientId: `mcp-${process.pid}` }) + "\n");
+    s.write(JSON.stringify({ type: "hello", clientId: `mcp-${process.pid}`, project: projectName() }) + "\n");
     for (const w of connectWaiters) w();
     connectWaiters.clear();
   });

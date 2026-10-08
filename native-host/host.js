@@ -35,7 +35,7 @@ const net = require("net");
 const { bridgePath, stateDir, logPath } = require("../shared/bridge-path");
 const { resolveChat, runChatSession, warmChat, endChat, checkChat, describeChat, shellEnvReady, BRAND } = require("./chat");
 
-const HOST_VERSION = "5.7.0";
+const HOST_VERSION = "5.8.0";
 const PIPE_PATH = bridgePath();
 
 // ── Logging (Chrome discards stderr, so keep a small file for `doctor`) ──────
@@ -147,7 +147,7 @@ function broadcastExtensionInfo() {
   for (const s of clients.values()) socketSend(s, { type: "extension", info: extensionInfo });
 }
 
-function handleClientMessage(socket, msg) {
+function handleClientMessage(socket, msg, client = {}) {
   if (msg.type === "status") {
     socketSend(socket, {
       id: msg.id,
@@ -171,7 +171,7 @@ function handleClientMessage(socket, msg) {
       socketSend(socket, { id: msg.id, result: errorResult(`Browser did not answer "${msg.name}" within ${Math.round(timeoutMs / 1000)}s.`) });
     }, timeoutMs);
     pendingCalls.set(callId, { socket, clientReqId: msg.id, timer });
-    sendToExtension({ type: "BRIDGE_CALL", id: callId, name: msg.name, args: msg.args ?? {} });
+    sendToExtension({ type: "BRIDGE_CALL", id: callId, name: msg.name, args: msg.args ?? {}, client: client.id, project: client.project ?? "" });
     return;
   }
   socketSend(socket, { id: msg.id, result: errorResult(`Unknown request type: ${msg.type}`) });
@@ -183,6 +183,7 @@ function errorResult(text) {
 
 function onClientConnection(socket) {
   let clientId = null;
+  let project = "";
   let buf = "";
   socket.setEncoding("utf8");
   socket.on("error", () => socket.destroy());
@@ -200,18 +201,22 @@ function onClientConnection(socket) {
         if (msg.type !== "hello") { socket.destroy(); return; }
         clearTimeout(helloTimer);
         clientId = String(msg.clientId || `client-${Date.now()}`);
+        project = typeof msg.project === "string" ? msg.project.slice(0, 40) : "";
         clients.set(clientId, socket);
         log("client connected:", clientId);
         socketSend(socket, { type: "extension", info: extensionInfo });
         continue;
       }
-      handleClientMessage(socket, msg);
+      handleClientMessage(socket, msg, { id: clientId, project });
     }
   });
 
   socket.on("close", () => {
     clearTimeout(helloTimer);
-    if (clientId && clients.get(clientId) === socket) clients.delete(clientId);
+    if (clientId && clients.get(clientId) === socket) {
+      clients.delete(clientId);
+      sendToExtension({ type: "BRIDGE_CLIENT_GONE", client: clientId, project });
+    }
     for (const [callId, p] of pendingCalls) {
       if (p.socket === socket) { clearTimeout(p.timer); pendingCalls.delete(callId); }
     }

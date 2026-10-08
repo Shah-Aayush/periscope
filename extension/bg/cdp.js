@@ -40,6 +40,7 @@ chrome.debugger.onDetach.addListener((source) => {
   if (!source.tabId) return;
   attached.delete(source.tabId);
   dialogs.delete(source.tabId);
+  focused.delete(source.tabId);
 });
 
 export function isAttached(tabId) { return attached.has(tabId); }
@@ -57,9 +58,25 @@ export async function attach(tabId) {
 }
 
 export async function detach(tabId) {
+  focused.delete(tabId);
   if (!attached.has(tabId)) return;
   attached.delete(tabId);
   try { await chrome.debugger.detach({ tabId }); } catch {}
+}
+
+const focused = new Set(); // tabs rendered as if in front (focus emulation)
+
+/**
+ * Focus emulation makes Chrome render a page it is not showing (a background
+ * tab, a minimized or covered window) as if it were in front, so input and
+ * scrolling work without bringing the window forward. Off again when the task
+ * ends, so the tab can sleep like any other background tab.
+ */
+export async function emulateFocus(tabId, on) {
+  if (on === focused.has(tabId)) return;
+  if (!on && !attached.has(tabId)) { focused.delete(tabId); return; }
+  await send(tabId, "Emulation.setFocusEmulationEnabled", { enabled: !!on }, 3000);
+  if (on) focused.add(tabId); else focused.delete(tabId);
 }
 
 export class CdpTimeout extends Error {}

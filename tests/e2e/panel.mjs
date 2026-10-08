@@ -80,7 +80,8 @@ try {
   const waitFor = async (expr, ms = 15000) => {
     const end = Date.now() + ms;
     while (Date.now() < end) { if (await pv(`return !!(${expr})`)) return; await sleep(150); }
-    throw new Error(`timed out waiting for ${expr}`);
+    const shown = await pv(`const th = document.querySelector(".thread:not([hidden])"); return \`[\${th?.dataset.key}] \${(th?.innerText ?? "").replace(/\\s+/g, " ").slice(-300)}\``).catch(() => "");
+    throw new Error(`timed out waiting for ${expr}\n       panel shows: ${shown}`);
   };
 
   console.log("Panel");
@@ -109,11 +110,11 @@ try {
     const before = await pv(`return ${visibleMsgs}`);
     expect(before >= 2, `expected the Ask conversation, saw ${before} messages`);
     const other = await swEval(`const t = await chrome.tabs.create({ windowId: ${winId}, url: "http://127.0.0.1:8765/onboarding-form/", active: true }); return t.id;`);
-    await waitFor(`document.querySelector("#context-title").textContent.length && !document.querySelector("#context-title").textContent.includes("Acme")`, 10000);
+    await waitFor(`document.querySelector("#context-title").textContent.length && !document.querySelector("#context-title").textContent.includes("Service Desk")`, 10000);
     await waitFor(`document.querySelector(".thread:not([hidden]) .welcome")`, 5000);
     expect((await pv(`return ${visibleMsgs}`)) === 0, "new tab should start with an empty conversation");
     await swEval(`const [t] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/playground/*" }); await chrome.tabs.update(t.id, { active: true }); return 1;`);
-    await waitFor(`document.querySelector("#context-title").textContent.includes("Acme")`, 5000);
+    await waitFor(`document.querySelector("#context-title").textContent.includes("Service Desk")`, 5000);
     expect((await pv(`return ${visibleMsgs}`)) === before, "the playground conversation should come back");
     await swEval(`await chrome.tabs.remove(${other}); return 1;`);
   });
@@ -125,11 +126,11 @@ try {
     await pv(`const i = document.querySelector("#input"); i.value = "MOCK_SLOW:5000 Summarize this page"; document.querySelector("#send").click()`);
     await waitFor(stopShown, 5000);
     const other = await swEval(`const t = await chrome.tabs.create({ windowId: ${winId}, url: "http://127.0.0.1:8765/onboarding-form/", active: true }); return t.id;`);
-    await waitFor(`document.querySelector("#context-title").textContent.length && !document.querySelector("#context-title").textContent.includes("Acme")`, 10000);
+    await waitFor(`document.querySelector("#context-title").textContent.length && !document.querySelector("#context-title").textContent.includes("Service Desk")`, 10000);
     expect(!(await pv(`return ${stopShown}`)), "the other tab shows Stop for a run that is not its own");
     await pv(`document.querySelector("#stop").click()`); // Stop on the other tab
     await swEval(`const [t] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/playground/*" }); await chrome.tabs.update(t.id, { active: true }); return 1;`);
-    await waitFor(`document.querySelector("#context-title").textContent.includes("Acme")`, 5000);
+    await waitFor(`document.querySelector("#context-title").textContent.includes("Service Desk")`, 5000);
     expect(await pv(`return ${stopShown}`), "the playground run should still be running");
     await waitFor(`!(${stopShown})`, 15000);
     const last = await pv(`const b = [...document.querySelectorAll(".thread:not([hidden]) .msg.assistant .body")].pop(); return b ? b.innerText : ""`);
@@ -225,7 +226,65 @@ try {
     expect(/Onboarding/.test(context), `the panel shows ${context}`);
     expect(steps.length >= 2 && /Onboarding Portal/i.test(steps[1]) && steps.every((s) => s.includes("ok")), steps.join("\n") || "no steps in the conversation shown for the new tab");
     await swEval(`const [t] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/onboarding-form/*" }); if (t) await chrome.tabs.remove(t.id); const [p] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/playground/*" }); await chrome.tabs.update(p.id, { active: true }); return 1;`);
-    await waitFor(`document.querySelector("#context-title").textContent.includes("Acme")`, 5000);
+    await waitFor(`document.querySelector("#context-title").textContent.includes("Service Desk")`, 5000);
+  });
+
+  // The panel samples what it shows every 20 ms while Act opens a tab: the task's
+  // conversation and its Stop button must stay on screen the whole time.
+  if (!REAL) await check("Act opening a tab never flashes an empty chat or hides Stop", async () => {
+    await pv(`window.__trace = []; window.__tr = setInterval(() => {
+        const th = document.querySelector(".thread:not([hidden])");
+        window.__trace.push({ welcome: !!th?.querySelector(".welcome"), stop: !document.querySelector("#stop").hidden, msgs: th?.querySelectorAll(".msg").length ?? 0, ctx: document.querySelector("#context-title").textContent });
+      }, 20);
+      document.querySelector("#new-chat").click(); document.querySelector('[data-mode="act"]').click();
+      const i = document.querySelector("#input"); i.value = "MOCK_PLAN:opentab Open the onboarding form"; document.querySelector("#send").click();`);
+    await waitFor(`!document.querySelector("#stop:not([hidden])") && [...document.querySelectorAll(".thread:not([hidden]) .msg.assistant .body")].pop()?.innerText.includes("its own tab")`, 30000);
+    const trace = await pv(`clearInterval(window.__tr); return window.__trace`);
+    const first = trace.findIndex((s) => s.stop);
+    const last = trace.length - 1 - [...trace].reverse().findIndex((s) => s.stop);
+    expect(first >= 0, "Stop never showed");
+    const bad = trace.slice(first, last + 1).filter((s) => !s.stop || s.welcome || s.msgs < 2);
+    expect(!bad.length, `${bad.length} of ${last - first + 1} samples showed the wrong thing, e.g. ${JSON.stringify(bad[0])}`);
+    expect(trace.some((s) => /Onboarding/i.test(s.ctx)), "the panel never followed the new tab");
+    const group = await swEval(`const [t] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/onboarding-form/*" }); const [p] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/playground/*" }); const g = t.groupId === -1 ? null : await chrome.tabGroups.get(t.groupId); return { same: t.groupId === p.groupId, title: g?.title };`);
+    expect(group.same && /^MOCK_PLAN:opentab/.test(group.title ?? ""), `the opened tab should join the task's group: ${JSON.stringify(group)}`);
+    return `${last - first + 1} samples while running`;
+  });
+
+  if (!REAL) await check("two tasks get their own tab groups; the chips switch between them", async () => {
+    // The task above (playground + onboarding tabs) is done. Start a second one in a new tab.
+    const other = await swEval(`const t = await chrome.tabs.create({ windowId: ${winId}, url: "http://127.0.0.1:8765/agent-challenge/", active: true }); await new Promise((r) => setTimeout(r, 1200)); return t.id;`);
+    try {
+      await waitFor(`document.querySelector("#context-title").textContent && !document.querySelector(".thread:not([hidden]) .msg")`, 5000);
+      await pv(`document.querySelector('[data-mode="act"]').click();
+        const i = document.querySelector("#input"); i.value = "MOCK_PLAN:askflow Refer a friend"; document.querySelector("#send").click();`);
+      await waitFor(`!document.querySelector("#stop:not([hidden])") && document.querySelectorAll(".thread:not([hidden]) .msg.assistant").length === 1`, 20000);
+      const groups = await swEval(`const tabs = await chrome.tabs.query({ windowId: ${winId} }); const ids = [...new Set(tabs.map((t) => t.groupId).filter((g) => g !== -1))]; return Promise.all(ids.map((id) => chrome.tabGroups.get(id)));`);
+      const first = groups.find((g) => g.title.startsWith("MOCK_PLAN:opentab"));
+      const second = groups.find((g) => g.title.startsWith("MOCK_PLAN:askflow"));
+      expect(first && second && first.color !== second.color, `two groups with their own colours: ${JSON.stringify(groups)}`);
+      expect(second.title.endsWith("(needs you)"), `a task waiting for an answer says so: ${second.title}`);
+      expect(first.title.endsWith("(done)") && first.collapsed, `the finished task folds away once the user moved on: ${JSON.stringify(first)}`);
+      // The strip shows both; its chip brings back the first task and its conversation.
+      await waitFor(`document.querySelectorAll("#tasks [data-task]").length >= 2 && !document.querySelector("#tasks").hidden`, 3000);
+      await shot("tasks");
+      await pv(`[...document.querySelectorAll("#tasks [data-task]")].find((b) => b.innerText.includes("opentab")).click()`);
+      await waitFor(`[...document.querySelectorAll(".thread:not([hidden]) .msg.assistant .body")].pop()?.innerText.includes("its own tab")`, 5000);
+      expect(/Onboarding/i.test(await pv(`return document.querySelector("#context-title").textContent`)), "the chip should switch to the task's working tab");
+    } finally {
+      await swEval(`await chrome.tabs.remove(${other}).catch(() => {}); return 1;`);
+    }
+  });
+
+  if (!REAL) await check("New chat in a task's tab gives that tab back and starts fresh", async () => {
+    // On the onboarding tab, which shows the first task's conversation.
+    await pv(`document.querySelector("#new-chat").click()`);
+    await waitFor(`!!document.querySelector(".thread:not([hidden]) .welcome")`, 5000);
+    const g = await swEval(`await new Promise((r) => setTimeout(r, 300)); const [t] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/onboarding-form/*" }); return t.groupId;`);
+    expect(g === -1, "the tab should leave the task's group");
+    // The task's conversation is still there in the tab it started in.
+    await swEval(`const [t] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/onboarding-form/*" }); await chrome.tabs.remove(t.id); const [p] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/playground/*" }); await chrome.tabs.update(p.id, { active: true }); return 1;`);
+    await waitFor(`[...document.querySelectorAll(".thread:not([hidden]) .msg.assistant .body")].pop()?.innerText.includes("its own tab")`, 5000);
   });
 
   // A follow-up in Act ("here is the email", "yes, go on") continues the earlier
@@ -273,7 +332,7 @@ try {
       const second = await pv(lastBody);
       expect(/Onboarding/i.test(second) && !second.includes("Service Desk"), `the second question should read the tab that was active: ${second}`);
       await swEval(`const [t] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/playground/*" }); await chrome.tabs.update(t.id, { active: true }); return 1;`);
-      await waitFor(`document.querySelector("#context-title").textContent.includes("Acme")`, 5000);
+      await waitFor(`document.querySelector("#context-title").textContent.includes("Service Desk")`, 5000);
       expect((await pv(`return ${msgs}`)) === 4, "back on the first tab the conversation should have both questions");
     } finally {
       if (other != null) await swEval(`await chrome.tabs.remove(${other}); return 1;`).catch(() => {});

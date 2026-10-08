@@ -388,25 +388,29 @@ try {
     await mcp.callTool({ name: "browser_tabs", arguments: { action: "select", tabId: back } });
   });
 
-  await check("tabs the agent uses join its tab group; strict mode keeps it there", async () => {
+  await check("an IDE workspace's tabs join its own tab group; strict mode keeps it there", async () => {
     const sw = (await (await fetch(`http://127.0.0.1:${chrome.port}/json/list`)).json()).find((t) => t.type === "service_worker" && t.url.includes(EXT_ID));
     const { cdpConnect } = await import("./lib.mjs");
     const s = await cdpConnect(sw.webSocketDebuggerUrl);
     const run = async (expr) => (await s.send("Runtime.evaluate", { expression: `(async () => { ${expr} })()`, awaitPromise: true, returnByValue: true })).result.value;
-    const title = await run(`return (await periscope.tools.getBrand()).assistant;`);
-    // The playground tab was used above, so it is in the group.
+    // The MCP server runs from tests/, so its workspace, and its task, is "tests".
+    const title = `${await run(`return (await periscope.tools.getBrand()).agentShort;`)}: tests`;
+    // The playground tab was used above, so it is in the task's group.
     const t = textOf(await mcp.callTool({ name: "browser_tabs", arguments: {} }));
-    expect(new RegExp(`Acme Service Desk.*\\(in ${title}'s group\\)`).test(t), t);
+    const mine = t.split("OTHER OPEN TABS")[0];
+    expect(mine.includes(`YOUR TASK'S TABS`) && mine.includes(`"${title}" tab group`) && mine.includes("Acme Service Desk"), t);
     const group = await run(`const [t] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/playground/*" }); const g = await chrome.tabGroups.get(t.groupId); return { title: g.title, color: g.color };`);
     expect(group.title === title && group.color === "blue", JSON.stringify(group));
+    const st = textOf(await mcp.callTool({ name: "browser_status", arguments: {} }));
+    expect(st.includes(`Your task: "${title}"`), st);
     // A tab the agent never touched stays out, and strict mode refuses it.
     const other = await run(`const t = await chrome.tabs.create({ url: "http://127.0.0.1:8765/onboarding-form/", active: false }); return t.id;`);
     await run(`await periscope.tools.saveSettings({ groupOnly: true }); return 1;`);
     try {
       const r = await mcp.callTool({ name: "browser_snapshot", arguments: { tabId: other } });
-      expect(r.isError && textOf(r).includes("tab group"), textOf(r));
+      expect(r.isError && textOf(r).includes("your task's tab group"), textOf(r));
       const list = textOf(await mcp.callTool({ name: "browser_tabs", arguments: {} }));
-      expect(list.includes("Acme Service Desk") && !list.includes("onboarding"), list);
+      expect(list.includes("Acme Service Desk") && !list.includes("onboarding") && list.includes("You can only use these tabs"), list);
       const n = await mcp.callTool({ name: "browser_tabs", arguments: { action: "new", url: "http://127.0.0.1:8765/onboarding-form/" } });
       const id = Number(textOf(n).match(/\[(\d+)\]/)[1]);
       expect(await run(`return (await chrome.tabs.get(${id})).groupId !== -1;`), "a tab the agent opens should join the group");

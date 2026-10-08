@@ -24,6 +24,7 @@ function broadcast(msg) {
 }
 
 native.onNativeState((s) => broadcast({ type: "native_state", state: s }));
+tools.tasks.onChange((list) => broadcast({ type: "tasks", tasks: list }));
 tools.onActivity((evt) => {
   broadcast({ type: "activity", evt });
   // Failures and slow calls go to the helper log, so a bug report has timings.
@@ -66,6 +67,7 @@ async function handlePanelMessage(port, msg) {
         paused: tools.isPaused(),
         settings: await tools.getSettings(),
         activity: tools.getActivity().slice(-60),
+        tasks: await tools.tasks.list(),
         version: chrome.runtime.getManifest().version,
       });
       return;
@@ -94,10 +96,17 @@ async function handlePanelMessage(port, msg) {
       });
       return;
     case "tool": {
-      const result = await tools.callTool(msg.name, msg.args ?? {}, "panel");
+      const result = await tools.callTool(msg.name, msg.args ?? {}, "panel", { owner: msg.owner ?? null });
       reply({ type: "tool_result", id: msg.id, result });
       return;
     }
+    case "task_update":
+      // The panel sends the task's first request; its first words name the tab group.
+      await tools.updateTask(msg.owner, { title: msg.title ?? (msg.task ? tools.tasks.shortTitle(msg.task) : undefined), status: msg.status, tabId: msg.tabId });
+      return;
+    case "task_release":
+      await tools.releaseTask(msg.owner, msg.tabId ?? null);
+      return;
     case "reconnect":
       native.reconnect();
       return;

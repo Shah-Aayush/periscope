@@ -7,9 +7,15 @@
  * publish the state so the panel can show exactly what is wrong.
  */
 
-import { callTool } from "./tools.js";
+import { callTool, updateTask, getBrand } from "./tools.js";
 
 export const HOST_NAME = "dev.periscope.host";
+
+/** Each IDE workspace is one task with its own tab group, named after the project. */
+async function ideTask(project) {
+  const name = (await getBrand()).agentShort || "Agent";
+  return { owner: `ide:${project || "default"}`, title: project ? `${name}: ${project}` : name };
+}
 
 let port = null;
 let reqId = 0;
@@ -102,8 +108,14 @@ async function onMessage(msg) {
   if (msg.type === "PONG") return;
 
   if (msg.type === "BRIDGE_CALL") {
-    const result = await callTool(msg.name, msg.args ?? {}, "ide");
+    const result = await callTool(msg.name, msg.args ?? {}, "ide", await ideTask(msg.project));
     try { port?.postMessage({ type: "BRIDGE_RESULT", id: msg.id, result }); } catch {}
+    return;
+  }
+
+  if (msg.type === "BRIDGE_CLIENT_GONE") {
+    const { owner } = await ideTask(msg.project);
+    updateTask(owner, { status: "done" }).catch(() => {});
     return;
   }
 

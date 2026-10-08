@@ -11,7 +11,7 @@
 
 import "../security.js";
 import * as cdp from "./cdp.js";
-import * as tabgroup from "./tabgroup.js";
+import * as tasks from "./tasks.js";
 import * as capture from "./capture.js";
 
 const Sec = globalThis.PeriscopeSecurity;
@@ -24,9 +24,9 @@ const DEFAULT_SETTINGS = {
   showCursor: true,
   blockedSites: [], // hostnames the assistant may never touch
   confirmActions: false, // panel Act mode asks before each action
-  bringToFront: true, // bring Chrome forward when its window is hidden and the assistant must act
-  groupTabs: true, // tabs the assistant works in join its tab group
-  groupOnly: false, // agents may only use tabs in that group (the user drags tabs in to share them)
+  backgroundWork: true, // work in hidden tabs and windows without bringing Chrome to the front
+  groupTabs: true, // each task's tabs join a tab group of its own
+  groupOnly: false, // IDE agents may only use their own group's tabs (the user drags tabs in to share them)
   chatScope: "tab", // panel conversations: "tab" (one per tab) | "window" (one for all tabs in the window)
   keepHistory: true, // panel saves conversations to chat history (Settings)
   maxSteps: 60, // most steps one Act task may take; 0 = no limit
@@ -62,6 +62,8 @@ export async function saveSettings(patch) {
 }
 
 export function isPaused() { return paused; }
+
+tasks.configure({ groupWhen: async () => { const s = await getSettings(); return !!(s.groupTabs || s.groupOnly); } });
 
 let brandCache = null;
 /** Display names from brand.json (assistant, agent, ...). */
@@ -271,15 +273,24 @@ async function useCdp(tabId) {
 }
 
 // Chrome pauses rendering for pages it considers hidden: a background tab, a
-// minimized window, or on macOS a window completely covered by another app.
-// Clicks and hovers then crawl, :hover menus do not open and screenshots stall,
-// so before those actions make sure the page is visible, bringing the window
-// forward unless the user turned that off.
+// minimized window, or a window covered by another one. Each mouse move then
+// waits about 5 seconds and scrolling never finishes. With the debugger's focus
+// emulation on, Chrome renders the page as if it were in front, so the agent
+// works in the background and the user keeps their screen. Bringing Chrome to
+// the front is only used when the user turned background work off.
 async function ensureVisible(tab) {
   const visibility = async () => (await runInPage(tab.id, "pageInfo", {}, { timeoutMs: 3000 }).catch(() => null))?.visibility;
   if ((await visibility()) !== "hidden") return true;
   const settings = await getSettings();
-  if (settings.bringToFront === false) return false;
+  if (settings.backgroundWork !== false) {
+    if (!(await useCdp(tab.id))) return false;
+    await cdp.emulateFocus(tab.id, true).catch(() => {});
+    for (let i = 0; i < 10; i++) {
+      if ((await visibility()) === "visible") return true;
+      await sleep(100);
+    }
+    return false;
+  }
   if (!tab.active) await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
   // Restoring a minimized window from an extension is not reliable on every OS
   // (Windows may keep it minimized), so try it, but never depend on it.
@@ -351,10 +362,11 @@ async function checkDestination(url, settings) {
 // ── Tool implementations ─────────────────────────────────────────────────────
 
 const tools = {
-  async browser_status() {
+  async browser_status(args, _settings, source, ctx = {}) {
     const settings = await getSettings();
     let tab = null;
-    try { tab = await resolveTab({}); } catch {}
+    const own = ctx.owner ? (await tasks.get(ctx.owner))?.working : null;
+    try { tab = await resolveTab(own != null ? { tabId: own } : {}); } catch {}
     const tabs = await chrome.tabs.query({});
     return text([
       "Connected: yes",
@@ -363,33 +375,46 @@ const tools = {
       `Agent access: ${settings.ideAccess}`,
       `Working tab: ${tab ? `[${tab.id}] ${tab.title || "(untitled)"} ${tab.url}` : "none"}`,
       `Open tabs: ${tabs.length}`,
-      `Tab group "${(await getBrand()).assistant}": ${(await tabgroup.groupTabs((await getBrand()).assistant)).length} tabs${settings.groupOnly ? " (agents may only use these)" : ""}`,
+      await taskLine(ctx.owner, source === "ide" && settings.groupOnly),
       debuggerBlocked ? "Note: chrome.debugger is blocked here, so clicks and typing use DOM events." : "",
     ].filter(Boolean).join("\n"));
   },
 
-  async browser_tabs(args, settings, source) {
+  async browser_tabs(args, settings, source, ctx = {}) {
     const action = args.action ?? "list";
-    const title = (await getBrand()).assistant;
+    const owner = ctx.owner ?? null;
+    const task = owner ? await tasks.get(owner) : null;
     const strict = source === "ide" && settings.groupOnly;
-    if (strict && (action === "select" || action === "close") && args.tabId != null) {
+    const mine = new Set(owner ? (await tasks.tabsOf(owner)).map((t) => t.id) : []);
+    if (strict && (action === "select" || action === "close") && args.tabId != null && !mine.has(Number(args.tabId))) {
       const t = await chrome.tabs.get(Number(args.tabId)).catch(() => null);
-      if (t && !(await tabgroup.inGroup(t, title))) throw new ToolError(notInGroup(t, title));
+      if (t) throw new ToolError(notInGroup(t));
     }
+    // New and selected tabs come to the front only when the user is watching
+    // this task; otherwise the agent keeps working out of their way.
+    const follow = async (windowId) => !owner || settings.backgroundWork === false || (await tasks.watching(owner, windowId));
     if (action === "new") {
       const url = args.url ? normalizeUrl(args.url) : "about:blank";
       await checkDestination(url, settings);
-      const tab = await chrome.tabs.create({ url, active: true });
+      const fromId = task?.working ?? (owner ? null : workingTabId);
+      const from = fromId != null ? await chrome.tabs.get(fromId).catch(() => null) : null;
+      const front = await follow(from?.windowId);
+      const tab = await chrome.tabs.create({ url, active: false, ...(from ? { windowId: from.windowId, openerTabId: from.id } : {}) });
+      if (owner) await tasks.adopt(owner, tab, { group: false }); // the panel follows it before it shows
       setWorkingTab(tab.id);
+      if (front) await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
       await waitForLoad(tab.id);
       const t = await chrome.tabs.get(tab.id);
-      return text(`Opened tab [${t.id}] ${t.title || ""} ${t.url || url}. It is now the working tab.`);
+      return text(`Opened tab [${t.id}] ${t.title || ""} ${t.url || url}. It is now the working tab${front ? "" : " (in the background; the user is looking at another tab)"}.`);
     }
     if (action === "select") {
       if (args.tabId == null) throw new ToolError("Pass tabId to select a tab.");
+      const tab = await chrome.tabs.get(Number(args.tabId)).catch(() => null);
+      if (!tab) throw new ToolError(`No tab with id ${args.tabId}. Call browser_tabs to list tabs.`);
+      if (owner) await tasks.adopt(owner, tab, { group: false });
       // Switch tabs inside Chrome only; raising the window would take keyboard
       // focus away from the user's editor.
-      const tab = await chrome.tabs.update(Number(args.tabId), { active: true });
+      if (await follow(tab.windowId)) await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
       setWorkingTab(tab.id);
       return text(`Working tab is now [${tab.id}] ${tab.title} ${tab.url}.`);
     }
@@ -399,13 +424,21 @@ const tools = {
       if (workingTabId === tab.id) setWorkingTab(null);
       return text(`Closed tab [${tab.id}] ${tab.title}.`);
     }
-    const grouped = new Set((await tabgroup.groupTabs(title)).map((t) => t.id));
-    const tabs = (await chrome.tabs.query({})).filter((t) => !strict || grouped.has(t.id));
-    let working = null;
-    try { working = (await resolveTab({})).id; } catch {}
-    const lines = tabs.map((t) => `- [${t.id}] ${t.title || "(untitled)"} ${t.url}${t.active ? " (active)" : ""}${t.id === working ? " (working)" : ""}${grouped.has(t.id) && !strict ? ` (in ${title}'s group)` : ""}`);
-    const head = strict ? `${tabs.length} tabs in ${title}'s tab group (you can only use these; open more with action "new")` : `${tabs.length} tabs`;
-    return text(`${head}:\n${lines.join("\n")}`);
+    const all = await chrome.tabs.query({});
+    let working = task?.working ?? null;
+    if (!owner) try { working = (await resolveTab({})).id; } catch {}
+    const line = (t) => `- [${t.id}] ${t.title || "(untitled)"} ${t.url}${t.active ? " (active)" : ""}${t.id === working ? " (working)" : ""}`;
+    if (!owner) return text(`${all.length} tabs:\n${all.map(line).join("\n")}`);
+    const holders = new Map();
+    for (const t of await tasks.list()) if (t.owner !== owner) for (const id of t.tabs) holders.set(id, t);
+    const busy = (t) => { const h = holders.get(t.id); return h && h.source === "panel" && (h.status === "running" || h.status === "waiting") ? ` (another task is working here: "${h.title || "untitled"}")` : ""; };
+    const own = all.filter((t) => mine.has(t.id));
+    const head = `YOUR TASK'S TABS (${own.length})${task?.groups.size ? ` in the "${tasks.label(task)}" tab group` : ""}:`;
+    const ownLines = own.length ? own.map(line).join("\n") : "- none yet; the tab you work in joins";
+    if (strict) return text(`${head}\n${ownLines}\nYou can only use these tabs; open more with action "new".`);
+    const others = all.filter((t) => !mine.has(t.id)).sort((a, b) => b.active - a.active);
+    const shown = others.slice(0, 30);
+    return text(`${head}\n${ownLines}\nOTHER OPEN TABS (${others.length}${others.length > shown.length ? `, showing ${shown.length}` : ""}):\n${shown.map((t) => line(t) + busy(t)).join("\n") || "- none"}`);
   },
 
   async browser_navigate(args, settings) {
@@ -937,51 +970,130 @@ function summarizeArgs(args) {
 
 export const TOOL_NAMES = Object.keys(tools);
 
-/**
- * Run a tool. source is "ide" for MCP calls and "panel" for the side panel agent.
- */
 // Actions that can open a page in a new tab or window (target=_blank links,
 // window.open). If they do, the agent must follow it: otherwise the next call
 // reads the old page, finds the same link and clicks it again, in a loop.
 const OPENS_TABS = new Set(["browser_click", "browser_press_key", "browser_type", "browser_fill_form", "browser_select_option", "browser_drag", "browser_evaluate"]);
 
-function watchOpenedTabs(tab) {
+function watchOpenedTabs(tab, owner) {
   const opened = [];
-  const onCreated = (t) => { if (t.openerTabId === tab.id || (t.openerTabId == null && t.windowId === tab.windowId)) opened.push(t.id); };
+  const onCreated = (t) => {
+    if (t.openerTabId !== tab.id && !(t.openerTabId == null && t.windowId === tab.windowId)) return;
+    opened.push(t.id);
+    if (owner) tasks.adopt(owner, t, { group: false }).catch(() => {}); // the panel follows it before it loads
+  };
   chrome.tabs.onCreated.addListener(onCreated);
+  // A link that opens a new tab also brings it to the front; when the user was
+  // looking at something else, give them their tab back.
+  const before = (async () => {
+    const [active] = await chrome.tabs.query({ active: true, windowId: tab.windowId }).catch(() => []);
+    const watching = !owner || (await getSettings()).backgroundWork === false || (await tasks.watching(owner, tab.windowId));
+    return { active, watching };
+  })();
   return async (result) => {
     await sleep(300); // window.open and link clicks create the tab right away
     chrome.tabs.onCreated.removeListener(onCreated);
     if (result.isError || !opened.length) return "";
     const id = opened[opened.length - 1];
+    const { active, watching } = await before;
+    if (!watching && active && active.id !== id) {
+      const now = await chrome.tabs.get(id).catch(() => null);
+      if (now?.active) await chrome.tabs.update(active.id, { active: true }).catch(() => {});
+    }
     await waitForLoad(id, 15000);
     const t = await chrome.tabs.get(id).catch(() => null);
     if (!t) return "";
     setWorkingTab(t.id);
-    const settings = await getSettings();
-    if (settings.groupTabs || settings.groupOnly) await tabgroup.adopt(t, (await getBrand()).assistant).catch(() => {});
     return `\nThat opened a new tab [${t.id}] "${t.title || ""}" ${t.url || t.pendingUrl || ""}. It is now the working tab; pass tabId ${tab.id} to go back to the previous one.`;
   };
 }
 
-function notInGroup(tab, title) {
-  return `Tab [${tab.id}] is not in ${title}'s tab group, and the user allows agents to use only those tabs. Open pages with browser_tabs action "new", or ask the user to drag this tab into the "${title}" group.`;
+function notInGroup(tab) {
+  return `Tab [${tab.id}] is not one of your task's tabs, and the user allows agents to use only those. Open pages with browser_tabs action "new", or ask the user to drag this tab into your task's tab group.`;
 }
 
-// Tabs an agent used, and tabs the panel acted on (not ones it only read for
-// an answer), join the assistant's tab group.
-async function groupWorkingTab(name, args, source) {
-  if (name === "browser_status" || (name === "browser_tabs" && !["new", "select"].includes(args.action))) return;
-  if (source !== "ide" && READ_ONLY.has(name)) return;
-  const settings = await getSettings();
-  if (!settings.groupTabs && !settings.groupOnly) return;
-  const tab = await resolveTab(name === "browser_tabs" ? {} : args).catch(() => null);
-  await tabgroup.adopt(tab, (await getBrand()).assistant).catch(() => {});
+/** One line about the caller's task, for browser_status. */
+async function taskLine(owner, strict) {
+  const t = owner ? await tasks.get(owner) : null;
+  if (!t) return "Your task: none yet";
+  const n = (await tasks.tabsOf(owner)).length;
+  return `Your task: "${tasks.label(t)}", ${n} tab${n === 1 ? "" : "s"}${t.groups.size ? " in its tab group" : ""}${strict ? " (you may only use these)" : ""}`;
 }
 
-export async function callTool(name, args = {}, source = "ide") {
+/**
+ * Tabs are shared between tasks with care: any task may read any tab, but a tab
+ * a side panel task is working in right now is not acted on by another one, and
+ * in strict mode an IDE agent only uses its own task's tabs.
+ */
+async function checkOwner(tab, name, args, owner, source, settings) {
+  if (source === "ide" && settings.groupOnly) {
+    const mine = owner ? new Set((await tasks.tabsOf(owner)).map((t) => t.id)) : new Set();
+    if (!mine.has(tab.id)) throw new ToolError(notInGroup(tab));
+  }
+  const readOnly = READ_ONLY.has(name) || (name === "browser_tabs" && args.action === "select");
+  if (readOnly) return;
+  const holder = await tasks.ownerOf(tab.id);
+  if (!holder || holder === owner) return;
+  const h = await tasks.get(holder);
+  if (h?.source === "panel" && (h.status === "running" || h.status === "waiting")) {
+    throw new ToolError(`Tab [${tab.id}] belongs to another task that is still running ("${h.title || "untitled"}"). Read it if you need to, but open your own tab with browser_tabs action "new" to act.`);
+  }
+}
+
+/** After a call: the tab it used (or opened) belongs to the caller's task and is its working tab. */
+async function trackUse(name, args, source, owner, tab, result) {
+  if (name === "browser_status") return;
+  const said = result.content.find((c) => c.type === "text")?.text ?? "";
+  const ids = [];
+  if (name === "browser_tabs") {
+    const action = args.action ?? "list";
+    if (action === "new") ids.push([Number(said.match(/Opened tab \[(\d+)\]/)?.[1]), true]);
+    else if (action === "select") ids.push([Number(args.tabId), source === "ide"]);
+    else return;
+  } else if (tab) {
+    // Panel tasks group the tabs they act in, not ones they only read; IDE agents group every tab they use.
+    ids.push([tab.id, source === "ide" || !READ_ONLY.has(name)]);
+  }
+  const opened = Number(said.match(/opened a new tab \[(\d+)\]/)?.[1]);
+  if (opened) ids.push([opened, true]);
+  for (const [id, group] of ids) {
+    if (!id) continue;
+    const t = await chrome.tabs.get(id).catch(() => null);
+    if (t) { await tasks.adopt(owner, t, { group }); await tasks.setWorking(owner, t.id); }
+  }
+}
+
+/** The task finished or the user started over: its hidden tabs may sleep again. */
+async function relax(tabIds) {
+  for (const id of tabIds) await cdp.emulateFocus(id, false).catch(() => {});
+}
+
+/** { title?, status?, tabId? } for a task, from the side panel; tabId is where it starts working. */
+export async function updateTask(owner, info) {
+  const t = await tasks.update(owner, info);
+  const start = info.tabId != null ? await chrome.tabs.get(info.tabId).catch(() => null) : null;
+  if (start) { await tasks.adopt(owner, start); await tasks.setWorking(owner, start.id); }
+  if (info.status === "done" || info.status === "idle") await relax([...t.tabs]);
+  return t;
+}
+
+/** New chat in this tab: the task lets go of it. */
+export async function releaseTask(owner, tabId) {
+  const t = await tasks.get(owner);
+  await relax([...(t?.tabs ?? []), ...(tabId != null ? [tabId] : [])]);
+  await tasks.release(owner, tabId);
+}
+
+export { tasks };
+
+/**
+ * Run a tool. source is "ide" for MCP calls and "panel" for the side panel agent;
+ * ctx.owner is the calling task ("p:<id>" or "ide:<project>"), ctx.title its name.
+ */
+export async function callTool(name, args = {}, source = "ide", ctx = {}) {
   const fn = tools[name];
   const started = Date.now();
+  const owner = ctx.owner ?? null;
   const entry = { id: `${started}-${Math.random().toString(36).slice(2, 7)}`, name, args: summarizeArgs(args ?? {}), source, ts: started, ok: null, ms: null, summary: "" };
   activity.push(entry);
   if (activity.length > 200) activity.shift();
@@ -991,27 +1103,40 @@ export async function callTool(name, args = {}, source = "ide") {
   try {
     if (!fn) throw new ToolError(`Unknown tool ${name}.`);
     const settings = await checkAccess(name, args ?? {}, source);
+    args = { ...(args ?? {}) };
+    if (owner) {
+      const t = await tasks.ensure(owner, { source, title: ctx.title });
+      if (source === "ide" && t.status !== "running") await tasks.update(owner, { status: "running" });
+    }
     let tab = null;
     if (name !== "browser_status" && name !== "browser_tabs") {
-      tab = await resolveTab(args ?? {}).catch(() => null);
-      if (tab) await checkSite(tab, settings);
-      if (tab && source === "ide" && settings?.groupOnly) {
-        const title = (await getBrand()).assistant;
-        if (!(await tabgroup.inGroup(tab, title))) throw new ToolError(notInGroup(tab, title));
+      // A task works in its own working tab unless it names another one.
+      if (args.tabId == null && owner) {
+        const w = (await tasks.get(owner))?.working;
+        if (w != null && (await chrome.tabs.get(w).catch(() => null))) args.tabId = w;
       }
+      tab = await resolveTab(args).catch(() => null);
+      if (tab) {
+        args.tabId = tab.id;
+        await checkSite(tab, settings);
+        await checkOwner(tab, name, args, owner, source, settings);
+      }
+    } else if (name === "browser_tabs" && ["select", "close"].includes(args.action) && args.tabId != null) {
+      const t = await chrome.tabs.get(Number(args.tabId)).catch(() => null);
+      if (t) await checkOwner(t, name, args, owner, source, settings);
     }
-    const followOpened = tab && OPENS_TABS.has(name) ? watchOpenedTabs(tab) : null;
-    result = await fn(args ?? {}, settings ?? (await getSettings()), source);
+    const followOpened = tab && OPENS_TABS.has(name) ? watchOpenedTabs(tab, owner) : null;
+    result = await fn(args, settings ?? (await getSettings()), source, { owner });
     if (followOpened) {
       const note = await followOpened(result);
       const first = result.content.find((c) => c.type === "text");
       if (note && first) first.text += note;
     }
-    if (!result.isError) await groupWorkingTab(name, args ?? {}, source);
+    if (!result.isError && owner) await trackUse(name, args, source, owner, tab, result);
   } catch (err) {
     result = fail(err instanceof ToolError ? err.message
       : err instanceof cdp.CdpTimeout
-        ? `${err.message}. Chrome pauses pages whose window is minimized or completely covered by another app. Bring Chrome to the front (or turn on "Bring Chrome to the front" in Periscope settings) and try again.`
+        ? `${err.message}. Chrome pauses pages it is not showing. Turn on "Work in the background" in Periscope settings, or bring Chrome to the front, and try again.`
         : `Periscope error in ${name}: ${err.message}`);
   }
   entry.ok = !result.isError;

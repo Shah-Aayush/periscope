@@ -21,6 +21,7 @@ Everything Periscope does, with a one-line way to show it. Use it as a checklist
 | **Queue** | A question sent while the agent answers waits and runs next; each can be sent now or removed | Send two questions back to back in Ask |
 | **Memory** | The agent keeps facts you want reused (a contact's details, preferences). Listed and deletable in Settings, stored only in this browser | "Remember that the team lead for Security is Ada Lovelace", then ask about it in a new chat |
 | **Conversations** | One conversation per tab, or one per window (Settings), so a chat can follow you across tabs | Turn on "One conversation for all tabs in this window" and switch tabs mid-chat |
+| **Tasks** | Each Act task gets its own named, coloured tab group, and chips above the message box show every task in the window with its status. Click a chip to jump to that task | Start an Act task, switch to another tab and start a second one, then click the first chip |
 | **Chat history** | Chats are kept after you close a tab or restart Chrome. Open History in the header to search, reopen or delete them; Settings can turn it off or clear it. Stored only in this browser | Ask a question, click New chat, then open History and pick the earlier chat |
 | **Multi-tab work** | Act sees the open tabs, reads other tabs without switching, opens and closes its own | "Compare the playground and onboarding pages and list the fields both ask for" |
 | **New tabs** | When a link opens a new tab, the agent follows it and keeps working there | On the playground, Act: "Open Onboarding and tell me what it asks for" |
@@ -37,7 +38,7 @@ Everything Periscope does, with a one-line way to show it. Use it as a checklist
 | **Test a flow** | Fills forms, clicks, presses keys, drags, handles dialogs, resizes to mobile, waits for results | "Create a ticket on the playground and check it appears in the list" |
 | **Point things out** | Highlights an element on the page with a label | "Highlight the button that fails" |
 | **Hand-off** | For sign-in, MFA or a CAPTCHA, the agent shows a "Your turn" card and waits for you | "Sign in to the portal; hand it to me when you need my password" |
-| **Tab group** | Tabs the agent uses join a blue "Periscope" tab group; optionally agents may use only those | Settings: "Let your AI agent use only tabs in that group" |
+| **Tab groups** | Each IDE workspace gets its own tab group, named after the project. Drag a tab in to share it; optionally the agent may use only its group's tabs | Settings: "Let your AI agent use only its own group's tabs" |
 
 ## Safety and control
 
@@ -52,6 +53,7 @@ Everything Periscope does, with a one-line way to show it. Use it as a checklist
 
 ## Speed
 
+- **Works in the background**: the agent acts in tabs you are not looking at and in minimized or covered windows, without bringing Chrome to the front (Settings: "Work in the background").
 - With a CLI that speaks the Agent Client Protocol (Bob Shell today), the panel keeps one session open: about 2 seconds per answer once it is warm, and a 3-step Act task takes about 8 seconds (measured on macOS with Bob Shell 2.0.5).
 - Screenshots are sized for the model, so long agent sessions do not hit image limits.
 

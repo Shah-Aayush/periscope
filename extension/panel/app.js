@@ -33,13 +33,20 @@ const state = {
   windowId: null,
   view: "chat",
   mode: "ask",
-  // key (see threadKey) -> { key, tabId (tab threads) or windowId (window threads), messages: [{ role, text, steps? }],
+  // key (see baseKey) -> { key, tabId (tab threads) or windowId (window threads), messages: [{ role, text, steps? }],
+  //            taskId (its agent task, see ownerKey), agentTab (the tab its Act run works in),
   //            el, busy: AbortController?, kind: "ask"|"act"?, confirm: resolver?,
   //            convoId (the chat history entry it is saved to), convoCreated, page: { title, url }?, histSig,
   //            queue: [{ text, mode, opts }], steer: string[], onSteer: fn? }
   // A run belongs to its conversation: other tabs stay free, and Stop only stops this one's run.
   // Messages sent while a run is going either steer it (Act) or wait in the queue.
   threads: new Map(),
+  shown: null, // the conversation on screen
+  // Agent tasks (from the service worker): each panel Act conversation and each
+  // IDE workspace, with the tabs it owns. A tab a task owns shows its conversation.
+  tasks: [],
+  tabOwner: new Map(), // tabId -> task owner
+  closedTabs: new Set(),
   logs: { tabId: null, console: [], network: [] },
   consoleFilter: "all",
   networkFilter: "all",
@@ -68,11 +75,11 @@ function send(msg) {
   state.port.postMessage(msg);
 }
 
-function callTool(name, args = {}) {
+function callTool(name, args = {}, owner = null) {
   return new Promise((resolve, reject) => {
     const id = `t${++rpcSeq}`;
     pending.set(id, { resolve, reject });
-    send({ type: "tool", id, name, args });
+    send({ type: "tool", id, name, args, owner });
   });
 }
 
@@ -104,6 +111,7 @@ function onMessage(msg) {
       state.version = msg.version;
       setProfile(msg.native);
       state.activity = new Map(msg.activity.map((e) => [e.id, e]));
+      setTasks(msg.tasks ?? []);
       renderStatus(); renderBanners(); renderActivity(); renderSettings();
       if (!state.chat.checked) send({ type: "check_chat" });
       consumePendingAsk();
@@ -135,10 +143,13 @@ function onMessage(msg) {
       if (msg.tabId === state.tab?.id) refreshTab();
       return;
     case "active_tab":
-      if (msg.windowId === state.windowId) refreshTab();
+      // A tab an agent just opened is often shown before its owner is known; wait a moment.
+      if (msg.windowId === state.windowId) refreshTab(60);
       return;
     case "tab_closed":
       dropThread(msg.tabId); return;
+    case "tasks":
+      setTasks(msg.tasks); return;
     case "pending_ask":
       consumePendingAsk(); return;
     case "tool_result": {
@@ -204,8 +215,20 @@ function hydrateIcons(root = document) {
 
 // ── Current tab ──────────────────────────────────────────────────────────────
 
-async function refreshTab() {
+let refreshSeq = 0;
+let refreshTimer = null;
+
+/** Show the conversation for the active tab. Only the header changes when it is the same one. */
+function refreshTab(delay = 0) {
+  clearTimeout(refreshTimer);
+  if (delay) { refreshTimer = setTimeout(() => refreshTab(), delay); return Promise.resolve(); }
+  return updateTab();
+}
+
+async function updateTab() {
+  const seq = ++refreshSeq;
   const [tab] = await chrome.tabs.query({ active: true, windowId: state.windowId });
+  if (seq !== refreshSeq) return; // a newer tab change is on its way
   state.tab = tab ?? null;
   const title = tab?.title || tab?.url || "No page";
   $("#context-title").textContent = title;
@@ -217,20 +240,39 @@ async function refreshTab() {
     send({ type: "get_logs", tabId: tab.id });
   }
   const th = cur();
-  if (tab) th.page = { title: tab.title ?? "", url: tab.url ?? "" };
-  showThread(th);
+  // A conversation records the page it belongs to, not pages its task visits.
+  if (tab && (th.key === tab.id || th.windowId != null)) th.page = { title: tab.title ?? "", url: tab.url ?? "" };
+  if (th !== state.shown) showThread(th); else renderWelcomeIfEmpty(th);
+  renderTasks();
 }
 
 // ── Conversations: one per tab, or one per window (setting) ──────────────────
+// A tab an agent task owns (one it opened, worked in, or the user dragged into
+// its tab group) shows that task's conversation instead.
 
-/** Key of the conversation on screen: the tab's id, or "w<windowId>" when the window shares one. */
-function threadKey() { return state.settings.chatScope === "window" ? `w${state.windowId}` : (state.tab?.id ?? 0); }
+/** Key of a tab's own conversation: the tab's id, or "w<windowId>" when the window shares one. */
+function baseKey(tab = state.tab) { return state.settings.chatScope === "window" ? `w${state.windowId}` : (tab?.id ?? 0); }
+
+/** The task a conversation runs as, once it has acted. */
+const ownerKey = (th) => (th?.taskId ? `p:${th.taskId}` : null);
+
+function threadByOwner(owner) {
+  if (!owner) return null;
+  for (const th of state.threads.values()) if (ownerKey(th) === owner) return th;
+  return null;
+}
+
+function threadForTab(tab) {
+  const owned = tab ? threadByOwner(state.tabOwner.get(tab.id)) : null;
+  // With one conversation per window, an older per-tab task does not take the window's place.
+  if (owned && (state.settings.chatScope !== "window" || owned.windowId != null)) return owned;
+  return thread(baseKey(tab));
+}
 
 function applySettings(settings) {
-  const was = threadKey();
   const kept = state.settings.keepHistory !== false;
   state.settings = settings;
-  if (threadKey() !== was) showThread(cur()); // applies to the next messages; nothing is moved
+  if (state.shown && cur() !== state.shown) showThread(cur()); // applies to the next messages; nothing is moved
   if (!kept && settings.keepHistory !== false) scheduleHistory(); // turned back on: save what is on screen
 }
 
@@ -243,58 +285,129 @@ function thread(key) {
     el.dataset.key = key;
     el.hidden = true;
     $("#messages").appendChild(el);
-    th = { key, tabId: win ? null : key, windowId: win ? Number(key.slice(1)) : null, messages: [], el, busy: null, kind: null, queue: [], steer: [], convoId: null, convoCreated: null, page: null, histSig: null };
+    th = { key, tabId: win ? null : key, windowId: win ? Number(key.slice(1)) : null, messages: [], el, busy: null, kind: null, queue: [], steer: [], convoId: null, convoCreated: null, page: null, histSig: null, taskId: null, agentTab: null };
     state.threads.set(key, th);
   }
   return th;
 }
 
-function cur() { return thread(threadKey()); }
+function cur() { return threadForTab(state.tab); }
 
 function threadOf(node) {
   const el = node.closest(".thread");
   return [...state.threads.values()].find((t) => t.el === el) ?? cur();
 }
 
-/** The tab a conversation works on now: its own tab, or the active tab of its window. */
+/** The tab a conversation works on now: its agent's tab, its own tab, or the active tab of its window. */
 async function threadTab(th) {
-  if (th.windowId == null) return th.tabId === state.tab?.id ? state.tab : await chrome.tabs.get(th.tabId).catch(() => null);
+  if (th.agentTab != null) {
+    const t = await chrome.tabs.get(th.agentTab).catch(() => null);
+    if (t) return t;
+  }
+  if (th.windowId == null) {
+    const own = th.tabId === state.tab?.id ? state.tab : await chrome.tabs.get(th.tabId).catch(() => null);
+    if (own) return own;
+    const owner = ownerKey(th);
+    const other = [...state.tabOwner].find(([, o]) => o === owner)?.[0];
+    return other != null ? await chrome.tabs.get(other).catch(() => null) : null;
+  }
   const [active] = await chrome.tabs.query({ active: true, windowId: th.windowId }).catch(() => []);
   return active ?? null;
 }
 
 function showThread(th) {
+  const changed = th !== state.shown;
+  state.shown = th;
   for (const t of state.threads.values()) t.el.hidden = t !== th;
   renderComposer();
   renderWelcomeIfEmpty(th);
-  scrollDown();
+  if (changed) scrollDown(true);
 }
 
-// A task that moves into a tab it opened keeps its conversation there, so the
-// panel shows its progress when Chrome switches to that tab. Existing
-// conversations in that tab are never replaced.
-function linkThread(tabId, th) {
-  if (th.windowId != null) return; // a window's conversation is already shown in every tab
-  const existing = state.threads.get(tabId);
-  if (existing === th || existing?.messages.length) return;
-  existing?.el.remove();
-  state.threads.set(tabId, th);
-  if (state.tab?.id === tabId) showThread(th);
+/** The task list changed: who owns which tab, and the strip of task chips. */
+function setTasks(list) {
+  state.tasks = list ?? [];
+  state.tabOwner = new Map();
+  for (const t of state.tasks) for (const id of t.tabs) state.tabOwner.set(id, t.owner);
+  // A conversation whose own tab closed lives on while its task has tabs; once
+  // it has none left (and is not running), it goes.
+  for (const th of [...state.threads.values()]) {
+    if (th.windowId != null || !state.closedTabs.has(th.key) || th.busy) continue;
+    const owner = ownerKey(th);
+    if (!owner || ![...state.tabOwner.values()].includes(owner)) forget(th);
+  }
+  if (state.tab && cur() !== state.shown) showThread(cur());
+  renderTasks();
+}
+
+function forget(th) {
+  if (state.threads.get(th.key) === th) state.threads.delete(th.key);
+  th.busy?.abort();
+  endChatSession(th);
+  th.el.remove();
+  if (state.shown === th) state.shown = null;
+  persist();
 }
 
 function dropThread(tabId) {
+  state.closedTabs.add(tabId);
+  state.tabOwner.delete(tabId);
+  for (const t of state.threads.values()) if (t.agentTab === tabId) t.agentTab = null; // the agent carries on in its task's other tabs
   const th = state.threads.get(tabId);
   if (!th) return;
   flushHistory(); // the last answer may not be saved yet
-  state.threads.delete(tabId);
-  // Still shown in another tab (see linkThread): keep it, and its run, going.
-  if (![...state.threads.values()].includes(th)) {
-    th.busy?.abort(); // the tab closed
-    endChatSession(th);
-    th.el.remove();
-  }
-  persist();
+  // A task still working in other tabs keeps its conversation, and its run.
+  const owner = ownerKey(th);
+  if (owner && (th.busy || [...state.tabOwner.values()].includes(owner))) { persist(); return; }
+  forget(th);
 }
+
+/** Tell the service worker about this conversation's task. */
+function taskUpdate(th, info) {
+  const owner = ownerKey(th);
+  if (owner) send({ type: "task_update", owner, ...info });
+}
+
+const GROUP_COLORS = { grey: "#5f6368", blue: "#1a73e8", red: "#d93025", yellow: "#e37400", green: "#188038", pink: "#d01884", purple: "#a142f4", cyan: "#007b83", orange: "#fa903e" };
+const TASK_STATUS = { running: "Working", waiting: "Needs you", done: "Done", idle: "" };
+
+/** Chips for the tasks with tabs in this window, so the user can jump between them. */
+async function renderTasks() {
+  const el = $("#tasks");
+  const here = new Set((await chrome.tabs.query({ windowId: state.windowId }).catch(() => [])).map((t) => t.id));
+  const mine = ownerKey(state.shown);
+  const list = state.tasks
+    .filter((t) => t.tabs.some((id) => here.has(id)) || (t.owner === mine && t.status === "running"))
+    .sort((a, b) => (a.status === "running" ? 0 : 1) - (b.status === "running" ? 0 : 1) || b.updated - a.updated)
+    .slice(0, 6);
+  const show = list.length > 1 || (list.length === 1 && list[0].owner !== mine);
+  el.hidden = !show;
+  if (!show) { el.innerHTML = ""; return; }
+  el.innerHTML = list.map((t) => {
+    const local = threadByOwner(t.owner);
+    const stop = local?.busy ? `<button type="button" class="task-stop" data-task-stop="${esc(t.owner)}" aria-label="Stop ${esc(t.title || "this task")}" title="Stop">${icon("close", 12)}</button>` : "";
+    const status = TASK_STATUS[t.status] ?? "";
+    return `<span class="task-chip ${t.status}"${t.owner === mine ? ' aria-current="true"' : ""}><button type="button" data-task="${esc(t.owner)}" title="${esc(t.title || "Task")}${status ? ` (${status})` : ""}"><span class="task-dot" style="background:${GROUP_COLORS[t.color] ?? GROUP_COLORS.grey}"></span><span class="task-title">${esc(t.title || "Task")}</span>${status ? `<span class="task-status">${status}</span>` : ""}</button>${stop}</span>`;
+  }).join("");
+}
+
+$("#tasks").addEventListener("click", async (e) => {
+  const stop = e.target.closest("[data-task-stop]");
+  if (stop) { threadByOwner(stop.dataset.taskStop)?.busy?.abort(); return; }
+  const chip = e.target.closest("[data-task]");
+  if (!chip) return;
+  const t = state.tasks.find((x) => x.owner === chip.dataset.task);
+  if (!t) return;
+  // Go to the task's working tab (its group opens when that tab is shown).
+  const ids = [t.working, ...t.tabs].filter((id) => id != null);
+  for (const id of ids) {
+    const tab = await chrome.tabs.get(id).catch(() => null);
+    if (!tab) continue;
+    if (tab.groupId != null && tab.groupId !== -1) await chrome.tabGroups.update(tab.groupId, { collapsed: false }).catch(() => {});
+    await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+    return;
+  }
+});
 
 // ── Status & banners ─────────────────────────────────────────────────────────
 
@@ -375,6 +488,9 @@ const SUGGESTIONS = [
 function renderWelcomeIfEmpty(th = cur()) {
   if (th.messages.length) return;
   const onPage = state.tab && /^https?:|^file:/.test(state.tab.url ?? "");
+  const kind = `${onPage ? "page" : "none"}:${state.profile.assistant}`;
+  if (th.el.dataset.welcome === kind && th.el.querySelector(".welcome")) return;
+  th.el.dataset.welcome = kind;
   th.el.innerHTML = `<div class="welcome">
     <div class="welcome-hero"><img src="${AVATAR}" alt=""><div><h1>Hi, I'm ${esc(state.profile.assistant)}.</h1></div></div>
     <p>${onPage ? "I can read this page, answer questions about it, and do things in it for you." : "Open any web page and I can read it, answer questions, and do things in it for you."}
@@ -412,7 +528,7 @@ function setMode(mode) {
 $$(".switcher [data-mode]").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
 
 function addMessage(m, th = cur()) {
-  if (!th.messages.length) th.el.innerHTML = "";
+  if (!th.messages.length) { th.el.innerHTML = ""; delete th.el.dataset.welcome; }
   if (!th.convoId) { th.convoId = newConvoId(); th.convoCreated = Date.now(); }
   th.messages.push(m);
   const idx = th.messages.length - 1;
@@ -427,7 +543,11 @@ function addMessage(m, th = cur()) {
   return el;
 }
 
-function scrollDown() { const m = $("#messages"); m.scrollTop = m.scrollHeight; }
+/** Keep the newest message in view, unless the user scrolled up to read (force: a different conversation). */
+function scrollDown(force = false) {
+  const m = $("#messages");
+  if (force || m.scrollHeight - m.scrollTop - m.clientHeight < 120) m.scrollTop = m.scrollHeight;
+}
 
 /** Let the helper close the CLI session behind this conversation. */
 function endChatSession(th) {
@@ -441,6 +561,7 @@ function setBusy(th, controller, kind = null) {
   th.kind = controller ? kind : null;
   if (th === cur()) renderComposer();
   renderStatus();
+  renderTasks();
 }
 
 // Send, Steer or Queue, plus Stop and the queue, for the conversation on screen.
@@ -508,7 +629,7 @@ const newConvoId = () => `${Date.now().toString(36)}${Math.random().toString(36)
 function persist() {
   const all = {};
   for (const th of [...new Set(state.threads.values())].slice(-20)) {
-    if (th.messages.length) all[th.key] = { id: th.convoId, created: th.convoCreated, messages: th.messages.slice(-40).map((m) => ({ role: m.role, text: m.text, steps: m.steps })) };
+    if (th.messages.length) all[th.key] = { id: th.convoId, created: th.convoCreated, taskId: th.taskId, page: th.page, messages: th.messages.slice(-40).map((m) => ({ role: m.role, text: m.text, steps: m.steps })) };
   }
   chrome.storage.session.set({ periscopeThreads: all }).catch(() => {});
   scheduleHistory();
@@ -539,15 +660,23 @@ function flushHistory() {
 addEventListener("pagehide", flushHistory);
 
 async function restore() {
-  const r = await chrome.storage.session.get("periscopeThreads").catch(() => ({}));
+  const r = await chrome.storage.session.get(["periscopeThreads", "periscopeTasks"]).catch(() => ({}));
   const open = new Set((await chrome.tabs.query({})).map((t) => t.id));
   const windows = new Set((await chrome.windows.getAll()).map((w) => w.id));
+  // Tasks with open tabs keep their conversation even when the tab it started in closed.
+  const liveTasks = new Set((r.periscopeTasks ?? []).filter((t) => t.tabs.some((id) => open.has(id))).map((t) => t.owner));
+  setTasks((r.periscopeTasks ?? []).map((t) => ({ ...t, groups: undefined })));
   for (const [k, saved] of Object.entries(r.periscopeThreads ?? {})) {
     const msgs = Array.isArray(saved) ? saved : (saved?.messages ?? []);
     const key = k.startsWith("w") ? k : Number(k);
-    if (!(typeof key === "string" ? windows.has(Number(k.slice(1))) : open.has(key))) continue;
+    const alive = typeof key === "string" ? windows.has(Number(k.slice(1))) : open.has(key);
+    const owned = saved?.taskId && liveTasks.has(`p:${saved.taskId}`);
+    if (!alive && !owned) continue;
     const th = thread(key);
+    if (!alive) state.closedTabs.add(key);
     if (!Array.isArray(saved) && saved.id) { th.convoId = saved.id; th.convoCreated = saved.created ?? null; } // keep writing to the same history entry
+    if (saved?.taskId) th.taskId = saved.taskId;
+    if (saved?.page) th.page = saved.page;
     for (const m of msgs) {
       const el = addMessage({ ...m }, th);
       if (m.role === "assistant") renderReplyBody(el, m);
@@ -578,7 +707,17 @@ function autosize() {
 }
 
 $("#new-chat").addEventListener("click", () => {
-  const th = cur();
+  let th = cur();
+  // This tab shows a task that started elsewhere: give the tab back and start fresh here.
+  if (state.tab && th.key !== baseKey()) {
+    send({ type: "task_release", owner: ownerKey(th), tabId: state.tab.id });
+    state.tabOwner.delete(state.tab.id);
+    th = thread(baseKey());
+    if (!th.messages.length) { showThread(th); renderTasks(); showView("chat"); return; }
+  }
+  if (ownerKey(th)) send({ type: "task_release", owner: ownerKey(th), tabId: state.tab?.id ?? null });
+  th.taskId = null;
+  th.agentTab = null;
   th.queue = [];
   endChatSession(th); // a new chat starts a new CLI session
   th.busy?.abort();
@@ -706,7 +845,12 @@ async function runAct(task, th = cur()) {
   const el = addMessage(m, th);
   const body = el.querySelector(".body");
   const tabId = (await threadTab(th))?.id ?? null; // where the task starts
-  let agentTab = tabId;
+  // The conversation's task: its tabs join a tab group named after the first task.
+  const fresh = !th.taskId;
+  if (fresh) th.taskId = newConvoId();
+  const owner = ownerKey(th);
+  send({ type: "task_update", owner, status: "running", tabId, ...(fresh ? { task } : {}) });
+  th.agentTab = tabId;
   let extra = ""; // the thinking line or the confirm card under the steps
   const render = (x) => {
     if (x !== undefined) extra = x;
@@ -739,15 +883,15 @@ async function runAct(task, th = cur()) {
     const a = { ...args };
     const tabsCall = name === "browser_tabs";
     if (tabsCall && a.action === "close" && a.tabId == null) return { content: [{ type: "text", text: "Pass tabId to close a tab. Call browser_tabs with action \"list\" to see the ids." }], isError: true };
-    if (agentTab != null && !tabsCall && a.tabId == null) a.tabId = agentTab;
-    const r = await callTool(name, a);
+    if (th.agentTab != null && !tabsCall && a.tabId == null) a.tabId = th.agentTab;
+    const r = await callTool(name, a, owner);
     if (r.isError) return r;
-    if (tabsCall && a.action === "new") { const id = textOf(r).match(/\[(\d+)\]/); if (id) { agentTab = Number(id[1]); linkThread(agentTab, th); } }
-    if (tabsCall && a.action === "select" && a.tabId != null) agentTab = Number(a.tabId);
-    if (tabsCall && a.action === "close" && Number(a.tabId) === agentTab) agentTab = tabId; // back to where the task started
-    if (!tabsCall && ACTING.has(name) && args.tabId != null) agentTab = Number(args.tabId);
+    if (tabsCall && a.action === "new") { const id = textOf(r).match(/\[(\d+)\]/); if (id) th.agentTab = Number(id[1]); }
+    if (tabsCall && a.action === "select" && a.tabId != null) th.agentTab = Number(a.tabId);
+    if (tabsCall && a.action === "close" && Number(a.tabId) === th.agentTab) th.agentTab = null; // the task's working tab takes over
+    if (!tabsCall && ACTING.has(name) && args.tabId != null) th.agentTab = Number(args.tabId);
     const opened = textOf(r).match(/opened a new tab \[(\d+)\]/);
-    if (opened) { agentTab = Number(opened[1]); linkThread(agentTab, th); }
+    if (opened) th.agentTab = Number(opened[1]);
     return r;
   };
   try {
@@ -764,7 +908,8 @@ async function runAct(task, th = cur()) {
       askChat: (prompt, signal) => askChat(prompt, { signal, session: actKey }),
       takeSteer,
       confirm: (s) => new Promise((resolve) => {
-        th.confirm = resolve;
+        taskUpdate(th, { status: "waiting" });
+        th.confirm = (ok) => { taskUpdate(th, { status: "running" }); resolve(ok); };
         render(`<div class="confirm"><p>${esc(state.profile.assistant)} wants to <strong>${esc(describeAction(s.tool, s.args))}</strong>.${s.thought ? ` ${esc(s.thought)}` : ""}</p><div class="row-actions"><button type="button" class="btn-primary sm" data-confirm="yes">Allow</button><button type="button" class="btn-secondary sm" data-confirm="no">Stop</button></div></div>`);
       }),
       onEvent: (e) => {
@@ -782,9 +927,11 @@ async function runAct(task, th = cur()) {
     else if (result.ask) m.text = `**${state.profile.assistant} needs your input:** ${result.ask}`;
     else if (result.stopped) m.text = "_Stopped._";
     else if (result.error) m.text = `**Could not finish:** ${result.error}`;
+    taskUpdate(th, { status: result.ask ? "waiting" : "done" });
     render("");
   } catch (err) {
     m.text = err.name === "AbortError" ? "_Stopped._" : `**Could not finish:** ${err.message}`;
+    taskUpdate(th, { status: "done" });
     render("");
   } finally {
     th.confirm?.(false); th.confirm = null;
@@ -1047,6 +1194,9 @@ async function openConversation(id) {
   th.queue = [];
   renderQueue(th);
   endChatSession(th); // the CLI starts fresh; conversationSoFar() carries the earlier turns
+  if (ownerKey(th)) send({ type: "task_release", owner: ownerKey(th), tabId: state.tab?.id ?? null });
+  th.taskId = null;
+  th.agentTab = null;
   th.messages = [];
   th.el.innerHTML = "";
   th.convoId = entry.id;
@@ -1089,7 +1239,7 @@ function renderSettings() {
   $("#set-confirm").checked = !!s.confirmActions;
   $("#set-cursor").checked = s.showCursor !== false;
   $("#set-scripts").checked = s.allowScripts !== false;
-  $("#set-front").checked = s.bringToFront !== false;
+  $("#set-background").checked = s.backgroundWork !== false;
   $("#set-group").checked = s.groupTabs !== false;
   $("#set-group-only").checked = !!s.groupOnly;
   $("#set-window-chat").checked = s.chatScope === "window";
@@ -1123,7 +1273,7 @@ $$('input[name="ideAccess"]').forEach((r) => r.addEventListener("change", () => 
 $("#set-confirm").addEventListener("change", (e) => saveSetting({ confirmActions: e.target.checked }));
 $("#set-cursor").addEventListener("change", (e) => saveSetting({ showCursor: e.target.checked }));
 $("#set-scripts").addEventListener("change", (e) => saveSetting({ allowScripts: e.target.checked }));
-$("#set-front").addEventListener("change", (e) => saveSetting({ bringToFront: e.target.checked }));
+$("#set-background").addEventListener("change", (e) => saveSetting({ backgroundWork: e.target.checked }));
 $("#set-group").addEventListener("change", (e) => saveSetting({ groupTabs: e.target.checked }));
 $("#set-group-only").addEventListener("change", (e) => saveSetting({ groupOnly: e.target.checked }));
 $("#set-window-chat").addEventListener("change", (e) => saveSetting({ chatScope: e.target.checked ? "window" : "tab" }));

@@ -1,0 +1,5 @@
+[
+  { "thought": "Open the onboarding form in a new tab.", "tool": "browser_tabs", "args": { "action": "new", "url": "http://127.0.0.1:8765/onboarding-form/" } },
+  { "thought": "Read the form.", "tool": "browser_get_text", "args": {} },
+  { "thought": "Done.", "done": "Opened the onboarding form in its own tab." }
+]

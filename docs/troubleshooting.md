@@ -49,7 +49,7 @@ Chrome could not find `dev.periscope.host`. Run `node scripts/setup.mjs`, then c
 
 ## Tools are slow or fail while Chrome is minimized
 
-Chrome pauses pages in a minimized window: hovering cannot open menus and clicks slow down. A window that is only covered by another app keeps working. By default Periscope tries to bring Chrome back when it needs to act (Settings, "Bring Chrome back when it is minimized"); some systems do not allow that, and then the tool says so instead of hanging. Screenshots still work while minimized.
+Chrome pauses pages it is not showing: a background tab, a minimized window, or a window covered by another one. Periscope asks Chrome to keep drawing the page it works in, so it carries on there without bringing Chrome to the front (Settings, "Work in the background", on by default). That uses Chrome's debugging access; if a policy blocks it, turn the setting off and Periscope brings Chrome to the front when it needs to act. Screenshots work either way.
 
 Switching tabs with `browser_tabs` does not raise the Chrome window, so it does not take keyboard focus from your editor.
 

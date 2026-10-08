@@ -1,5 +1,13 @@
 # Changelog
 
+## 5.8.0
+
+- **A tab group for every task.** Each Act task gets its own tab group, named after what you asked and in its own colour, and every IDE workspace gets one too. The group says "(needs you)" when the agent is waiting for you and folds away once the task is done. Drag a tab into a group to share it with that task; New chat gives the tab back.
+- **The panel follows its task.** When the agent opens or switches tabs, the panel keeps showing the task's conversation and its Stop button, with no flash of an empty chat. Chips above the message box show every task in the window and its status; click one to jump to it, or stop it from there.
+- **Works in the background.** The agent keeps working in tabs you are not looking at, and in minimized or covered windows, without bringing Chrome to the front or switching your tab. Tabs it opens come to the front only when you are watching that task. Turn off "Work in the background" in Settings to get the old behaviour.
+- A task no longer acts in a tab another running task is using, and closing the tab a task started in no longer stops it while it still has other tabs.
+- Fixed: a message sent from a tab the agent had moved to could go to the wrong conversation, and a conversation that had moved to another tab was lost when the panel was reopened.
+
 ## 5.7.0
 
 - **Act step limit in Settings.** Act used to stop after 60 steps. You can now set the limit yourself, from 1 to 1000, or 0 for no limit, for long tasks. Act still stops on its own if it keeps repeating the same step.
