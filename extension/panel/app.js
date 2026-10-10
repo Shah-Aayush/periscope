@@ -724,8 +724,11 @@ function stepsHtml(steps = [], done = false) {
   return `<details class="steps-fold"><summary>${icon("chevronRight", 12)}<span>${steps.length} steps${failed ? ` · ${failed} failed` : ""}</span></summary>${list}</details>`;
 }
 
+// Tools whose result reads like a step title ("Clicked button ...", "Typed ...").
+const RESULT_TITLES = new Set(["browser_click", "browser_type", "browser_fill_form", "browser_select_option", "browser_press_key", "browser_drag", "browser_navigate", "browser_handle_dialog", "browser_hover", "browser_scroll"]);
+
 function stepHtml(s) {
-  return `<li class="step ${s.status}"><div class="step-title">${esc(s.title)}</div>${s.why ? `<div class="step-why">${esc(s.why)}</div>` : ""}${s.result && s.status === "fail" ? `<div class="step-result">${esc(s.result)}</div>` : ""}</li>`;
+  return `<li class="step ${s.status}"${s.result && s.status !== "fail" ? ` title="${esc(s.result)}"` : ""}><div class="step-title">${esc(s.title)}</div>${s.why ? `<div class="step-why">${esc(s.why)}</div>` : ""}${s.result && s.status === "fail" ? `<div class="step-result">${esc(s.result)}</div>` : ""}</li>`;
 }
 
 const input = $("#input");
@@ -991,9 +994,9 @@ async function runAct(task, th = cur()) {
         if (e.kind === "remember") { clearStatus(); m.steps.push(e.ok ? { status: "ok", title: `Remembered: ${e.text.slice(0, 140)}` } : { status: "fail", title: "Did not save to memory", result: "It was empty or looked like a secret." }); render(""); }
         if (e.kind === "result") {
           const s = [...m.steps].reverse().find((x) => x.status === "running");
-          // What the tool says it did is the better title ("Clicked button ..."), except for a wait,
-          // where what it waited for says more than "Condition met after 2ms".
-          if (s) { s.status = e.ok ? "ok" : "fail"; s.result = e.text.split("\n")[0].slice(0, 200); if (e.ok && e.tool !== "browser_wait_for") s.title = e.text.split("\n")[0].slice(0, 140) || s.title; }
+          // For an action, what the tool says it did is the better title ("Clicked button ...").
+          // Reading and waiting keep their own ("Read the page"): their output is data, not a title.
+          if (s) { s.status = e.ok ? "ok" : "fail"; s.result = e.text.split("\n")[0].slice(0, 200); if (e.ok && RESULT_TITLES.has(e.tool)) s.title = e.text.split("\n")[0].slice(0, 140) || s.title; }
           render();
         }
       },

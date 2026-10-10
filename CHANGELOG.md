@@ -1,5 +1,10 @@
 # Changelog
 
+## 5.12.0
+
+- **Tab group names you can read.** Chrome only shows about 22 characters of a group's name, so the state now comes first as one mark: a check mark when the task is done, a question mark while the agent is waiting for you. Names are kept to what fits.
+- **Clearer steps.** A step that reads something says so ("Read the page", "Check network requests") instead of showing the raw output; hover a step to see what came back.
+
 ## 5.11.1
 
 - Housekeeping: removed a test file that had been committed to the repository by mistake. The downloads were not affected, and nothing else changed.

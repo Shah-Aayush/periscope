@@ -5,6 +5,8 @@ Builds README media from the e2e runs. Needs Pillow (pip install pillow).
   python e2e/make-media.py images [--out ../docs/images]   composites from e2e/out/*.png
   python e2e/make-media.py demo   [--out ../docs/images]   demo.gif from e2e/out/demo/
   python e2e/make-media.py video  [--out ../docs/media]    demo.mp4 from e2e/out/demo/ (needs ffmpeg)
+  python e2e/make-media.py showcase [--out ../docs/media] [--name showcase.mp4]
+                                                           the captioned showcase from e2e/out/showcase/
 
 Run `node e2e/run.mjs --shots && node e2e/panel.mjs` first for images,
 and `node e2e/demo.mjs` for the demo.
@@ -156,6 +158,71 @@ def demo(dest, fps=8, width=1280, video=False):
         print("wrote", webm)
 
 
+def showcase(dest, name="showcase.mp4", fps=12, width=1600):
+    """The window recording from e2e/showcase.mjs with a caption bar, as an MP4."""
+    src = os.path.join(OUT, "showcase")
+    tl = json.load(open(os.path.join(src, "timeline.json"), encoding="utf8"))
+    rec = json.load(open(os.path.join(src, "frames.json"), encoding="utf8"))
+    frames = rec["frames"]
+    t0 = rec["start"] * 1000  # the capture's clock: frame times count from here
+    scenes = [{"t": s["at"] - t0, "caption": s["caption"]} for s in tl["scenes"]]
+    start = scenes[0]["t"]
+    end = next((s["t"] for s in scenes if s["caption"] == "end"), frames[-1]["t"])
+    bold = ImageFont.truetype(os.path.join(FONTS, "IBMPlexSans-SemiBold-Latin1.woff2"), 30)
+    small = ImageFont.truetype(os.path.join(FONTS, "IBMPlexSans-Regular-Latin1.woff2"), 17)
+    note = "Recorded live in Chrome. Model replies are scripted so it is repeatable."
+    ffmpeg = os.environ.get("FFMPEG") or shutil.which("ffmpeg")
+    if not ffmpeg:
+        sys.exit("ffmpeg not found; install it or set FFMPEG")
+
+    first = Image.open(os.path.join(src, frames[0]["file"]))
+    bar = 64
+    body_h = round(first.height * width / first.width)
+    body_h -= body_h % 2
+    tmp = os.path.join(src, "video")
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+
+    def latest(t):
+        best = frames[0]
+        for f in frames:
+            if f["t"] <= t:
+                best = f
+            else:
+                break
+        return best
+
+    n = 0
+    t = start
+    step = 1000 / fps
+    last = None
+    while t <= end:
+        f = latest(t)
+        img = Image.open(os.path.join(src, f["file"])).convert("RGB").resize((width, body_h), Image.LANCZOS)
+        canvas = Image.new("RGB", (width, bar + body_h), (22, 22, 22))
+        canvas.paste(img, (0, bar))
+        d = ImageDraw.Draw(canvas)
+        caption = [s for s in scenes if s["t"] <= t and s["caption"] != "end"]
+        d.rectangle([0, 0, 8, bar], fill=(15, 98, 254))
+        text = caption[-1]["caption"] if caption else ""
+        d.text((28, bar / 2), text, font=bold, fill=(244, 244, 244), anchor="lm")
+        # The note only when the caption leaves room for it.
+        if d.textlength(text, font=bold) + d.textlength(note, font=small) + 90 < width:
+            d.text((width - 24, bar / 2), note, font=small, fill=(168, 168, 168), anchor="rm")
+        canvas.save(os.path.join(tmp, f"{n:05d}.png"))
+        last = canvas
+        n += 1
+        t += step
+    for _ in range(round(fps * 2.5)):  # rest on the last frame
+        last.save(os.path.join(tmp, f"{n:05d}.png"))
+        n += 1
+    os.makedirs(dest, exist_ok=True)
+    mp4 = os.path.join(dest, name)
+    subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-framerate", str(fps), "-i", os.path.join(tmp, "%05d.png"),
+                    "-c:v", "libx264", "-crf", "22", "-pix_fmt", "yuv420p", "-movflags", "+faststart", mp4], check=True)
+    print(f"wrote {mp4}: {n} frames at {fps} fps ({n / fps:.0f} s), {os.path.getsize(mp4) / 1e6:.1f} MB")
+
+
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else ""
     dest = os.path.abspath(arg("--out", os.path.join(REPO, "docs", "images")))
@@ -163,6 +230,8 @@ if __name__ == "__main__":
         images(dest)
     elif what == "demo":
         demo(dest)
+    elif what == "showcase":
+        showcase(os.path.abspath(arg("--out", os.path.join(REPO, "docs", "media"))), arg("--name", "showcase.mp4"))
     elif what == "video":
         demo(os.path.abspath(arg("--out", os.path.join(REPO, "docs", "media"))), fps=15, width=1600, video=True)
     else:

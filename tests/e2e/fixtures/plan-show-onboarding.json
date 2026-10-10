@@ -1,0 +1,5 @@
+[
+  {"thought":"Open the Onboarding page from the menu.","next":"read what the form asks for","tool":"browser_click","args":{"ref":"@Onboarding"}},
+  {"thought":"It opened in a new tab. Read the form.","tool":"browser_get_text","args":{}},
+  {"thought":"I have what I need.","done":"The onboarding form asks for your **personal details**, your **role and team**, and the **equipment** you need. It opened in a new tab, in this task's group."}
+]

@@ -63,8 +63,10 @@ test("group titles are the first words of the task, with what it needs from the 
   assert.equal(tasks.shortTitle("Supercalifragilisticexpialidocious-and-more-words"), "Supercalifragilisticexpialid");
   assert.equal(tasks.shortTitle("Compare prices."), "Compare prices");
   assert.equal(tasks.label({ title: "Fill form", status: "running" }), "Fill form");
-  assert.equal(tasks.label({ title: "Fill form", status: "waiting" }), "Fill form (needs you)");
-  assert.equal(tasks.label({ title: "Fill form", status: "done" }), "Fill form (done)");
+  // The state comes first, where the tab strip still shows it, and long names are kept short.
+  assert.equal(tasks.label({ title: "Fill form", status: "waiting" }), "? Fill form");
+  assert.equal(tasks.label({ title: "Fill form", status: "done" }), "\u2713 Fill form");
+  assert.equal(tasks.label({ title: "Security VPN ticket for the floor", status: "done" }), "\u2713 Security VPN ticket");
 });
 
 test("each task gets its own group and colour; its tabs in a window share one group", async () => {
@@ -119,7 +121,7 @@ test("a finished task's group collapses, but not while the user is looking at it
   await tasks.adopt("p:one", b);
   const g = chrome.tabs._all.get(1).groupId;
   await tasks.update("p:one", { status: "done" });
-  assert.equal(chrome.groups.get(g).title, "Task (done)");
+  assert.equal(chrome.groups.get(g).title, "\u2713 Task");
   assert.equal(chrome.groups.get(g).collapsed, false, "the active tab is in it");
   chrome.tabs._all.get(1).active = false;
   chrome.tabs._all.get(3).active = true;

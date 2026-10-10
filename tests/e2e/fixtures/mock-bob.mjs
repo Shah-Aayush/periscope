@@ -17,6 +17,9 @@
 //     before answering. $PERISCOPE_MOCK_STREAM_MS paces the streamed reply (default 12).
 //   - Act prompts whose USER UPDATES contain "MOCK_STEER_DONE": finish at once ("Steered").
 //   - "MOCK_PLAN:name" in an Act task: use fixtures/plan-name.json instead of $PERISCOPE_MOCK_PLAN.
+//   - $PERISCOPE_MOCK_PLAN_MAP: a JSON file of [{ "match": "<regex>", "plan": "<name>" }]; the first
+//     entry whose regex matches the task picks fixtures/plan-<name>.json (for recordings, where the
+//     task text is on screen and should read like a real request).
 //   - An Act task containing "MOCK_FOLLOWUP": finish, saying whether the earlier goal and
 //     question (plan-askflow.json) reached the prompt, and the session turn.
 //   - "MOCK_MEMORY": whether the prompt carries the saved memory ("memory=true email=true").
@@ -49,7 +52,10 @@ async function answer(prompt, extra = {}) {
     const remembered = /Refer Preet/.test(earlier) && /What is Preet's email\?/.test(earlier);
     reply = JSON.stringify({ thought: "Continue the earlier task.", done: remembered ? `Continuing the referral with that email (session turn ${extra.turns ?? 1})` : "I have no earlier context" });
   } else if (prompt.includes("Your JSON:") && process.env.PERISCOPE_MOCK_PLAN) {
-    const named = prompt.match(/MOCK_PLAN:([\w-]+)/)?.[1]; // a task can pick fixtures/plan-<name>.json
+    const mapped = process.env.PERISCOPE_MOCK_PLAN_MAP
+      ? JSON.parse(fs.readFileSync(process.env.PERISCOPE_MOCK_PLAN_MAP, "utf8")).find((m) => new RegExp(m.match, "i").test(taskLine))?.plan
+      : null;
+    const named = prompt.match(/MOCK_PLAN:([\w-]+)/)?.[1] ?? mapped; // a task can pick fixtures/plan-<name>.json
     const plan = JSON.parse(fs.readFileSync(named ? new URL(`./plan-${named}.json`, import.meta.url) : process.env.PERISCOPE_MOCK_PLAN, "utf8"));
     const step = Number(prompt.match(/STEP: (\d+)/)?.[1] ?? 1);
     const outline = prompt.split("PAGE OUTLINE:")[1] ?? "";

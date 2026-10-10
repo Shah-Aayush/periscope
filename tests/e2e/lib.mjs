@@ -119,7 +119,7 @@ function killTree({ proc, profile }) {
  * realistic: leave out the flags that keep hidden pages rendering, so background
  * tabs and minimized or covered windows are throttled as in a normal Chrome.
  */
-export async function launchChrome({ port, env = {}, headless = false, realistic = false } = {}) {
+export async function launchChrome({ port, env = {}, headless = false, realistic = false, extraArgs = [] } = {}) {
   const bin = process.env.PERISCOPE_CHROME ?? CHROME_PATHS[process.platform]?.find((p) => fs.existsSync(p));
   if (!bin) throw new Error("Chrome not found; set PERISCOPE_CHROME");
   port ??= await freePort();
@@ -136,6 +136,7 @@ export async function launchChrome({ port, env = {}, headless = false, realistic
     // uses), so results do not depend on what else is on screen.
     ...(realistic ? [] : ["--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling"]),
     ...(headless ? ["--headless=new"] : []),
+    ...extraArgs,
     "about:blank",
   ];
   const proc = spawn(bin, args, { env: { ...process.env, ...env }, stdio: "ignore" });

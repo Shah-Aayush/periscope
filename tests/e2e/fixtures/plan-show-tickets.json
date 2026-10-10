@@ -1,0 +1,4 @@
+[
+  {"thought":"Click Load tickets and see what the page does.","title":"Ticket loading error","next":"look at the failed request","actions":[{"tool":"browser_click","args":{"ref":"@Load tickets"}},{"tool":"browser_network","args":{"status":"failed"}}]},
+  {"thought":"The API call fails on the server.","ask":"`GET /api/tickets?page=2` returns **500** (database timeout). Shall I file a ticket for it?"}
+]

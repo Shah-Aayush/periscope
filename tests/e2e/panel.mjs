@@ -256,7 +256,10 @@ try {
     // Chrome switched to the new tab; the conversation followed it there.
     const context = await pv(`return document.querySelector("#context-title").textContent`);
     expect(/Onboarding/.test(context), `the panel shows ${context}`);
-    expect(steps.length >= 2 && /Onboarding Portal/i.test(steps[1]) && steps.every((s) => s.includes("ok")), steps.join("\n") || "no steps in the conversation shown for the new tab");
+    expect(steps.length >= 2 && steps.every((s) => s.includes("ok")), steps.join("\n") || "no steps in the conversation shown for the new tab");
+    // What it read is in the step's tooltip; the step itself says what it did.
+    const read = await pv(`const s = document.querySelectorAll(".thread:not([hidden]) .step")[1]; return { title: s.querySelector(".step-title").textContent, tip: s.title }`);
+    expect(/Onboarding Portal/i.test(read.tip) && read.title === "Read the page", JSON.stringify(read));
     await swEval(`const [t] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/onboarding-form/*" }); if (t) await chrome.tabs.remove(t.id); const [p] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/playground/*" }); await chrome.tabs.update(p.id, { active: true }); return 1;`);
     await waitFor(`document.querySelector("#context-title").textContent.includes("Service Desk")`, 5000);
   });
@@ -279,7 +282,7 @@ try {
     expect(!bad.length, `${bad.length} of ${last - first + 1} samples showed the wrong thing, e.g. ${JSON.stringify(bad[0])}`);
     expect(trace.some((s) => /Onboarding/i.test(s.ctx)), "the panel never followed the new tab");
     const group = await swEval(`const [t] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/onboarding-form/*" }); const [p] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/playground/*" }); const g = t.groupId === -1 ? null : await chrome.tabGroups.get(t.groupId); return { same: t.groupId === p.groupId, title: g?.title };`);
-    expect(group.same && /^Onboarding form/.test(group.title ?? ""), `the opened tab should join the task's group, named by the model: ${JSON.stringify(group)}`);
+    expect(group.same && /Onboarding form/.test(group.title ?? ""), `the opened tab should join the task's group, named by the model: ${JSON.stringify(group)}`);
     return `${last - first + 1} samples while running`;
   });
 
@@ -292,11 +295,11 @@ try {
         const i = document.querySelector("#input"); i.value = "MOCK_PLAN:askflow Refer a friend"; document.querySelector("#send").click();`);
       await waitFor(`!document.querySelector("#stop:not([hidden])") && document.querySelectorAll(".thread:not([hidden]) .msg.assistant").length === 1`, 20000);
       const groups = await swEval(`const tabs = await chrome.tabs.query({ windowId: ${winId} }); const ids = [...new Set(tabs.map((t) => t.groupId).filter((g) => g !== -1))]; return Promise.all(ids.map((id) => chrome.tabGroups.get(id)));`);
-      const first = groups.find((g) => g.title.startsWith("Onboarding form"));
-      const second = groups.find((g) => g.title.startsWith("Job referral"));
+      const first = groups.find((g) => g.title.includes("Onboarding form"));
+      const second = groups.find((g) => g.title.includes("Job referral"));
       expect(first && second && first.color !== second.color, `two groups with their own colours: ${JSON.stringify(groups)}`);
-      expect(second.title.endsWith("(needs you)"), `a task waiting for an answer says so: ${second.title}`);
-      expect(first.title.endsWith("(done)") && first.collapsed, `the finished task folds away once the user moved on: ${JSON.stringify(first)}`);
+      expect(second.title.startsWith("? "), `a task waiting for an answer says so: ${second.title}`);
+      expect(first.title.startsWith("\u2713 ") && first.collapsed, `the finished task folds away once the user moved on: ${JSON.stringify(first)}`);
       // The strip shows both; its chip brings back the first task and its conversation.
       await waitFor(`document.querySelectorAll("#tasks [data-task]").length >= 2 && !document.querySelector("#tasks").hidden`, 3000);
       await shot("tasks");

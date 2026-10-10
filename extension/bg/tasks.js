@@ -4,8 +4,9 @@
  * A task is one side panel conversation ("p:<id>") or one IDE session
  * ("ide:<client>"). It owns the tabs it opened or worked in, plus tabs the user
  * dragged into its group. Each task has a short title and a colour for life;
- * the group title shows when it needs the user or is done, and a finished
- * group collapses once the user is not looking at it.
+ * the group title starts with "?" while it needs the user and with a check
+ * mark once it is done, and a finished group collapses once the user is not
+ * looking at it.
  *
  * Ownership is tracked here first (at once, so the panel can follow a new tab
  * before Chrome even shows it) and mirrored to tab groups when grouping is on.
@@ -70,10 +71,20 @@ export function shortTitle(text, max = 28) {
   return out.replace(/[.,;:!?]+$/, "");
 }
 
-/** Group title for a task: its name, plus what it needs from the user. */
+// Chrome shows about 22 characters of a group's title, so the state goes first
+// as one mark ("?" it is asking the user, a check mark it is done) and the name
+// is kept to what fits.
+const LABEL_MAX = 20;
+
+/** Group title for a task: its state, then its name. */
 export function label(t) {
-  const name = t.title || "Task";
-  return t.status === "waiting" ? `${name} (needs you)` : t.status === "done" ? `${name} (done)` : name;
+  const full = t.title || "Task";
+  let name = full;
+  if (full.length > LABEL_MAX) {
+    const cut = full.slice(0, LABEL_MAX);
+    name = (cut.includes(" ") ? cut.slice(0, cut.lastIndexOf(" ")) : cut).trim();
+  }
+  return t.status === "waiting" ? `? ${name}` : t.status === "done" ? `\u2713 ${name}` : name;
 }
 
 function pickColor() {

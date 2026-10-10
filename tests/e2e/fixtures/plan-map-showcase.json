@@ -1,0 +1,4 @@
+[
+  {"match":"onboarding","plan":"show-onboarding"},
+  {"match":"tickets fail|fail to load","plan":"show-tickets"}
+]
