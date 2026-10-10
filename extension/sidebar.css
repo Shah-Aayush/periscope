@@ -120,13 +120,16 @@ a { color: var(--link); }
 
 /* ── Header ─────────────────────────────────────────────────────────────── */
 .hdr { display: flex; align-items: center; gap: 4px; height: 48px; padding: 0 4px 0 16px; background: var(--background); color: var(--text-primary); border-bottom: 1px solid var(--border-subtle); flex: none; }
-.brand { display: flex; align-items: baseline; gap: 6px; flex: none; white-space: nowrap; }
+.brand { display: flex; align-items: baseline; gap: 6px; flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; }
+.brand-mark, .brand-name { flex: none; }
+.brand-for { overflow: hidden; text-overflow: ellipsis; }
 .brand-mark { width: 20px; height: 20px; align-self: center; }
 .brand-name { font-weight: 600; font-size: 14px; }
 .brand-for { color: var(--text-secondary); font-size: 14px; }
 .status { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; margin-left: auto; min-width: 0; overflow: hidden; border: 0; border-radius: 14px; background: transparent; color: var(--text-secondary); font-size: 12px; line-height: 16px; letter-spacing: 0.32px; cursor: pointer; white-space: nowrap; }
 .status:hover { background: var(--layer-hover); }
-.status[data-state="ok"] .status-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.status { flex: none; }
+.status[data-state="ok"] .status-text, .status[data-state="busy"] .status-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .status-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #8d8d8d; }
 .status-text { overflow: hidden; text-overflow: ellipsis; }
 .status[data-state="ok"] .status-dot { background: #42be65; }

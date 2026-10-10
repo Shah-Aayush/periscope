@@ -74,17 +74,23 @@ export function shortTitle(text, max = 28) {
 // Chrome shows about 22 characters of a group's title, so the state goes first
 // as one mark ("?" it is asking the user, a check mark it is done) and the name
 // is kept to what fits.
-const LABEL_MAX = 20;
+const LABEL_MAX = 22;
+
+/** Shorten to max characters: at a word when that keeps most of it, otherwise mid-word with an ellipsis. */
+function fit(text, max) {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  const atWord = cut.includes(" ") ? cut.slice(0, cut.lastIndexOf(" ")).trim() : "";
+  // "Bob IDE: checkout-app" must not become "Bob IDE:".
+  return atWord.length >= max * 0.6 ? atWord : `${cut.slice(0, max - 1).trimEnd()}\u2026`;
+}
 
 /** Group title for a task: its state, then its name. */
 export function label(t) {
   const full = t.title || "Task";
-  let name = full;
-  if (full.length > LABEL_MAX) {
-    const cut = full.slice(0, LABEL_MAX);
-    name = (cut.includes(" ") ? cut.slice(0, cut.lastIndexOf(" ")) : cut).trim();
-  }
-  return t.status === "waiting" ? `? ${name}` : t.status === "done" ? `\u2713 ${name}` : name;
+  if (t.status === "waiting") return `? ${fit(full, LABEL_MAX - 2)}`;
+  if (t.status === "done") return `\u2713 ${fit(full, LABEL_MAX - 2)}`;
+  return fit(full, LABEL_MAX);
 }
 
 function pickColor() {

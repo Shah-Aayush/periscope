@@ -67,6 +67,9 @@ test("group titles are the first words of the task, with what it needs from the 
   assert.equal(tasks.label({ title: "Fill form", status: "waiting" }), "? Fill form");
   assert.equal(tasks.label({ title: "Fill form", status: "done" }), "\u2713 Fill form");
   assert.equal(tasks.label({ title: "Security VPN ticket for the floor", status: "done" }), "\u2713 Security VPN ticket");
+  // A name is not cut down to its first word or two.
+  assert.equal(tasks.label({ title: "Bob IDE: checkout-app", status: "running" }), "Bob IDE: checkout-app");
+  assert.equal(tasks.label({ title: "Bob IDE: checkout-app", status: "done" }), "\u2713 Bob IDE: checkout-a\u2026");
 });
 
 test("each task gets its own group and colour; its tabs in a window share one group", async () => {
