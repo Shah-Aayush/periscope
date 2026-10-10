@@ -229,7 +229,11 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
 .msg:hover .actions, .msg .actions:focus-within { opacity: 1; }
 .msg .actions button { height: 24px; padding: 0 8px; border: 0; background: transparent; color: var(--text-secondary); font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
 .msg .actions button:hover { background: var(--layer-hover); color: var(--text-primary); }
-.thinking { display: inline-flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 12px; }
+.thinking { display: flex; align-items: flex-start; gap: 8px; color: var(--text-secondary); font-size: 12px; }
+.thinking .loader { flex: none; margin-top: 1px; }
+.t-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.t-main { color: var(--text-primary); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+.t-sub { color: var(--text-secondary); font-size: 12px; line-height: 16px; }
 .loader { width: 16px; height: 16px; border: 2px solid var(--border-subtle); border-top-color: var(--interactive); border-radius: 50%; animation: spin 690ms linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .msg.error-msg { border-left: 3px solid var(--support-error); border-radius: var(--radius); background: var(--notif-error-bg); padding: 8px 12px; }
@@ -241,6 +245,10 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
 .step.running::before { border-color: var(--interactive); background: var(--interactive); animation: blink 1.2s infinite; }
 .step.ok::before { background: var(--support-success); border-color: var(--support-success); }
 .step.fail::before { background: var(--support-error); border-color: var(--support-error); }
+.step.pending::before { background: transparent; border-style: dashed; }
+.step.pending .step-title, .step.skip .step-title { color: var(--text-secondary); }
+.step.skip .step-title { text-decoration: line-through; }
+.step.skip::before { background: transparent; border-color: var(--border-subtle); }
 .step.steer::before { background: var(--support-info); border-color: var(--support-info); border-radius: 2px; }
 .step-title { color: var(--text-primary); }
 .step-why { color: var(--text-secondary); font-size: 12px; }

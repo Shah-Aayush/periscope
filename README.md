@@ -122,7 +122,7 @@ Any other MCP client works too. The server is plain stdio: `node /path/to/perisc
 
 ![The "Your turn" card asking the user to sign in](docs/images/handoff.png)
 
-**Debugging views.** Console and Network update live, count errors in the tab badges, and send any error or failed call to the chat with one click.
+**Debugging views.** Console and Network sit behind the developer tools button in the header, which shows a red dot when the page has errors. They update live and send any error or failed call to the chat with one click.
 
 ![Console, Network and a diagnosis in the chat](docs/images/debugging.png)
 

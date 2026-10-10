@@ -62,6 +62,7 @@ Actions Periscope can perform (use refs like "e12" from the latest PAGE OUTLINE)
 
 Rules:
 - When the next steps are clear from this outline, send them together in "actions" (up to ${MAX_BATCH}): for example fill the fields, click Submit, then browser_wait_for the confirmation. Put anything that loads another page or opens a tab last. If one fails or the page changes, the rest are skipped and you get a fresh outline. Send one action when you need to see its result before deciding.
+- When more steps will follow this reply, add "next": a few words on what you expect to do after it (for example "check the confirmation"). The user sees it while you work.
 - USER UPDATES, when present, are messages the user sent while you worked. Follow them over the TASK.
 - ${FOLLOW_UP_RULE} The TASK is that newest message.
 - Work on your own until the whole task is done. Do not stop to report progress or to confirm the next step; report once, with "done", after checking the result.
@@ -89,6 +90,34 @@ export function cleanTitle(t) {
   const cut = s.slice(0, 32);
   // Cut at a word, and do not end on a small word ("Ticket for the").
   return (cut.includes(" ") ? cut.slice(0, cut.lastIndexOf(" ")) : cut).trim().replace(/(\s+(a|an|the|for|of|to|and|on|in|with|at|by|from))+$/i, "");
+}
+
+/**
+ * The "thought" of a reply that is still arriving, so the panel can show what
+ * the model is about to do before the whole JSON is there. "" until it starts.
+ */
+export function partialThought(text) {
+  const m = /"thought"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(String(text ?? ""));
+  if (!m) return "";
+  const raw = m[1].replace(/\\u[0-9a-fA-F]{0,3}$|\\$/, ""); // an escape cut off by the stream
+  try { return JSON.parse(`"${raw}"`); } catch { return raw; }
+}
+
+/**
+ * What each ref in a page outline is, in words: 'button "Create ticket"'. Steps
+ * shown to the user name the element, not "element e12".
+ */
+export function refLabels(outline) {
+  const map = new Map();
+  for (const line of String(outline ?? "").split("\n")) {
+    const ref = /\[ref=(e\d+)\]/.exec(line)?.[1];
+    if (!ref) continue;
+    const m = /^\s*-\s*([A-Za-z]+)(?:\s+"((?:[^"\\]|\\.)*)")?/.exec(line);
+    if (!m) continue;
+    const name = (m[2] ?? "").trim();
+    map.set(ref, name ? `${m[1]} "${name.length > 40 ? `${name.slice(0, 40)}…` : name}"` : m[1]);
+  }
+  return map;
 }
 
 function extractJson(text) {
@@ -119,8 +148,10 @@ const textOf = (r) => (r?.content ?? []).filter((c) => c.type === "text").map((c
  * @param {string} o.task
  * @param {string} [o.context]  earlier turns of this chat, for follow-up tasks
  * @param {(name:string,args:object)=>Promise<object>} o.callTool
- * @param {(prompt:string, signal:AbortSignal)=>Promise<string>} o.askChat
- * @param {(evt:object)=>void} o.onEvent      progress for the UI
+ * @param {(prompt:string, signal:AbortSignal, fullPrompt?:string, onPartial?:(textSoFar:string)=>void)=>Promise<string>} o.askChat
+ * @param {(evt:object)=>void} o.onEvent      progress for the UI: observe and thinking (with hint, what the
+ *   model said it would do next), thought (its sentence, while the reply streams), plan (a list of actions,
+ *   before the first runs), act, result, skipped (actions of a list that did not run), title, remember, done, ask
  * @param {(step:object)=>Promise<boolean>} o.confirm  asked before acting tools when confirmation is on
  * @param {boolean} o.confirmActions
  * @param {AbortSignal} o.signal
@@ -139,6 +170,7 @@ export async function runAgent({ task, context = "", memory = [], remember = asy
   const history = [];
   const updates = []; // the user's steering messages, oldest first
   let lastResult = "";
+  let hint = ""; // what the model expected to do next, shown while it decides
   // Outcomes of recent steps, to notice going in circles. Refs can change
   // between snapshots, so this compares what happened, not the arguments.
   const recent = [];
@@ -153,12 +185,13 @@ export async function runAgent({ task, context = "", memory = [], remember = asy
     if (signal.aborted) return { stopped: true };
     pullSteer();
 
-    onEvent({ kind: "observe", step });
+    onEvent({ kind: "observe", step, hint });
     const [snap, tabs] = await Promise.all([
       callTool("browser_snapshot", { filter: "interactive", maxChars: 12000 }),
       callTool("browser_tabs", { action: "list" }),
     ]);
     const outline = snap.isError ? `(could not read the page: ${textOf(snap)})` : textOf(snap);
+    const names = refLabels(outline);
     const openTabs = tabs.isError ? `(could not list tabs: ${textOf(tabs)})` : textOf(tabs);
 
     // The rules, memory and earlier conversation are the same every step. In a
@@ -186,9 +219,14 @@ export async function runAgent({ task, context = "", memory = [], remember = asy
       : null;
     const prompt = short ?? full;
 
-    onEvent({ kind: "thinking", step });
+    onEvent({ kind: "thinking", step, hint });
+    let said = "";
+    const onPartial = (soFar) => {
+      const t = partialThought(soFar);
+      if (t && t !== said) { said = t; onEvent({ kind: "thought", step, text: t }); }
+    };
     let raw;
-    try { raw = await askChat(prompt, signal, short ? full : undefined); }
+    try { raw = await askChat(prompt, signal, short ? full : undefined, onPartial); }
     catch (err) { if (signal.aborted) return { stopped: true }; return { error: err.message }; }
     if (signal.aborted) return { stopped: true };
 
@@ -197,16 +235,18 @@ export async function runAgent({ task, context = "", memory = [], remember = asy
       // Usually the model thought it had to run browser tools itself and said it
       // cannot. Say again how this works; if the session still refuses, its
       // earlier refusal is part of its context, so try once in a fresh session.
-      raw = await askChat(full + AGAIN, signal).catch(() => "");
+      raw = await askChat(full + AGAIN, signal, undefined, onPartial).catch(() => "");
       action = extractJson(raw);
       if (!action && resetSession && !signal.aborted) {
         resetSession();
-        raw = await askChat(full, signal).catch(() => "");
+        raw = await askChat(full, signal, undefined, onPartial).catch(() => "");
         action = extractJson(raw);
       }
       if (signal.aborted) return { stopped: true };
       if (!action) return { error: `The model did not return an action. Reply started with: ${String(raw).slice(0, 200)}` };
     }
+
+    hint = typeof action.next === "string" ? action.next.replace(/\s+/g, " ").trim().slice(0, 80) : "";
 
     // A short name for the task, from its first reply: it names the tab group and the chat.
     if (wantTitle && action.title) {
@@ -233,6 +273,8 @@ export async function runAgent({ task, context = "", memory = [], remember = asy
       .filter((a) => a && typeof a === "object" && a.tool)
       .slice(0, MAX_BATCH);
     if (!batch.length) { lastResult = "ERROR: the reply had no action to run."; history.push("(empty action list)"); continue; }
+    // Show the whole list before the first action runs, so the user sees what is coming.
+    if (batch.length > 1) onEvent({ kind: "plan", step, actions: batch.map((a) => ({ tool: String(a.tool), args: a.args && typeof a.args === "object" ? a.args : {}, label: names.get(a.args?.ref) })) });
 
     const results = [];
     let stop = null; // why the rest of the list was skipped
@@ -248,7 +290,7 @@ export async function runAgent({ task, context = "", memory = [], remember = asy
         break;
       }
 
-      const stepInfo = { kind: "act", step, tool, args, thought: k === 0 ? action.thought : "" };
+      const stepInfo = { kind: "act", step, tool, args, label: names.get(args.ref), thought: k === 0 ? action.thought : "" };
       if (confirmActions && ACTING.has(tool)) {
         onEvent({ ...stepInfo, kind: "confirm" });
         const ok = await confirm(stepInfo);
@@ -276,6 +318,7 @@ export async function runAgent({ task, context = "", memory = [], remember = asy
       if (pullSteer()) { stop = "you sent an update"; break; }
     }
     const skipped = batch.length - results.length;
+    if (skipped > 0) onEvent({ kind: "skipped", step, count: skipped, reason: stop });
     lastResult = results.join("\n") + (stop && skipped ? `\n(${skipped} more action${skipped === 1 ? " was" : "s were"} skipped because ${stop}; look at the new outline before going on.)` : "");
   }
   return { error: `Stopped after ${limit} steps without finishing. You can raise the step limit in Settings.` };

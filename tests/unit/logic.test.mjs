@@ -422,6 +422,83 @@ test("a follow-up task keeps its name (no title requested)", async () => {
   assert.doesNotMatch(prompts[0], /NAME THIS TASK/);
 });
 
+test("the model's thought is read from a reply that is still arriving", async () => {
+  const { partialThought } = await import(pathToFileURL(path.join(REPO, "extension", "panel", "agent.js")));
+  assert.equal(partialThought(""), "");
+  assert.equal(partialThought('{"thou'), "");
+  assert.equal(partialThought('{"thought": "I\'ll fill in'), "I'll fill in");
+  assert.equal(partialThought('{"thought":"Say \\"hi\\" th'), 'Say "hi" th');
+  assert.equal(partialThought('{"thought":"cut off\\'), "cut off");
+  assert.equal(partialThought('{"thought":"caf\\u00e9 \\u00'), "café ");
+  assert.equal(partialThought('{"thought":"Open it.","tool":"browser_click"}'), "Open it.");
+});
+
+test("Act tells the panel what it is doing: its thought as it streams, what is next, and what is queued", async () => {
+  const mod = await import(pathToFileURL(path.join(REPO, "extension", "panel", "agent.js")));
+  const events = [];
+  const replies = [
+    JSON.stringify({ thought: "Fill and submit the form.", next: "check the confirmation", actions: [
+      { tool: "browser_type", args: { ref: "e1", text: "Ada" } },
+      { tool: "browser_click", args: { ref: "e2" } },
+      { tool: "browser_click", args: { ref: "e3" } },
+    ] }),
+    JSON.stringify({ thought: "The page confirms it.", done: "ok" }),
+  ];
+  let n = 0;
+  await mod.runAgent({
+    task: "t",
+    signal: new AbortController().signal,
+    callTool: async (name, args) => (name === "browser_click" && args.ref === "e2"
+      ? { content: [{ type: "text", text: "That button is disabled." }], isError: true }
+      : { content: [{ type: "text", text: "ok" }] }),
+    // The reply arrives in pieces, like a streamed answer.
+    askChat: async (_p, _s, _full, onPartial) => { const r = replies[n++]; for (let i = 12; i < r.length; i += 12) onPartial(r.slice(0, i)); onPartial(r); return r; },
+    onEvent: (e) => events.push(e),
+    confirm: async () => true,
+    confirmActions: false,
+  });
+  const kinds = events.map((e) => e.kind);
+  const thoughts = events.filter((e) => e.kind === "thought" && e.step === 1).map((e) => e.text);
+  assert.ok(thoughts.length > 1 && thoughts.at(-1) === "Fill and submit the form.", `streamed: ${JSON.stringify(thoughts)}`);
+  assert.ok(kinds.indexOf("thought") < kinds.indexOf("plan") && kinds.indexOf("plan") < kinds.indexOf("act"), kinds.join(","));
+  assert.deepEqual(events.find((e) => e.kind === "plan").actions.map((a) => a.tool), ["browser_type", "browser_click", "browser_click"]);
+  assert.deepEqual(events.find((e) => e.kind === "skipped"), { kind: "skipped", step: 1, count: 1, reason: "an action failed" });
+  // While it decides step 2, the panel can say what it expected to do next.
+  assert.equal(events.find((e) => e.kind === "thinking" && e.step === 1).hint, "");
+  assert.equal(events.find((e) => e.kind === "thinking" && e.step === 2).hint, "check the confirmation");
+});
+
+test("steps name the element they act on, from the page outline", async () => {
+  const mod = await import(pathToFileURL(path.join(REPO, "extension", "panel", "agent.js")));
+  const outline = [
+    '- heading "New ticket" [level=2]',
+    '  - textbox "Your name" [ref=e1]',
+    '  - button "Create ticket" [ref=e12]',
+    '  - link "A very long link name that goes on and on past forty characters" [ref=e13]',
+    "  - checkbox [ref=e14]",
+  ].join("\n");
+  const names = mod.refLabels(outline);
+  assert.equal(names.get("e1"), 'textbox "Your name"');
+  assert.equal(names.get("e12"), 'button "Create ticket"');
+  assert.equal(names.get("e13"), 'link "A very long link name that goes on and o…"');
+  assert.equal(names.get("e14"), "checkbox");
+  // The events carry it, so the panel can say: Click button "Create ticket".
+  const events = [];
+  const replies = [JSON.stringify({ actions: [{ tool: "browser_type", args: { ref: "e1", text: "Ada" } }, { tool: "browser_click", args: { ref: "e12" } }] }), '{"done":"ok"}'];
+  let n = 0;
+  await mod.runAgent({
+    task: "t",
+    signal: new AbortController().signal,
+    callTool: async (name) => ({ content: [{ type: "text", text: name === "browser_snapshot" ? outline : "ok" }] }),
+    askChat: async () => replies[n++],
+    onEvent: (e) => events.push(e),
+    confirm: async () => true,
+    confirmActions: false,
+  });
+  assert.deepEqual(events.find((e) => e.kind === "plan").actions.map((a) => a.label), ['textbox "Your name"', 'button "Create ticket"']);
+  assert.deepEqual(events.filter((e) => e.kind === "act").map((e) => e.label), ['textbox "Your name"', 'button "Create ticket"']);
+});
+
 test("saved memory is part of the Act prompt", async () => {
   const mod = await import(pathToFileURL(path.join(REPO, "extension", "panel", "agent.js")));
   const prompts = [];

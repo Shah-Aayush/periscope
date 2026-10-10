@@ -4,12 +4,15 @@ Builds README media from the e2e runs. Needs Pillow (pip install pillow).
 
   python e2e/make-media.py images [--out ../docs/images]   composites from e2e/out/*.png
   python e2e/make-media.py demo   [--out ../docs/images]   demo.gif from e2e/out/demo/
+  python e2e/make-media.py video  [--out ../docs/media]    demo.mp4 from e2e/out/demo/ (needs ffmpeg)
 
 Run `node e2e/run.mjs --shots && node e2e/panel.mjs` first for images,
 and `node e2e/demo.mjs` for the demo.
 """
 import json
 import os
+import shutil
+import subprocess
 import sys
 from PIL import Image, ImageDraw, ImageFont
 
@@ -53,7 +56,7 @@ def images(dest):
         save(load(n), os.path.join(dest, n), 1400)
 
 
-def demo(dest, fps=8, width=1280):
+def demo(dest, fps=8, width=1280, video=False):
     src = os.path.join(OUT, "demo")
     tl = json.load(open(os.path.join(src, "timeline.json"), encoding="utf8"))
     scenes = tl["scenes"]
@@ -110,6 +113,25 @@ def demo(dest, fps=8, width=1280):
         out_frames.append(canvas.resize((width, round(H * width / W)), Image.LANCZOS))
         t += step
 
+    if video:
+        # An MP4 for sharing: the same frames, smoother, at full colour.
+        ffmpeg = os.environ.get("FFMPEG") or shutil.which("ffmpeg")
+        if not ffmpeg:
+            sys.exit("ffmpeg not found; install it or set FFMPEG")
+        tmp = os.path.join(src, "video")
+        shutil.rmtree(tmp, ignore_errors=True)
+        os.makedirs(tmp)
+        hold = round(fps * 2.5)  # rest on the last frame
+        for i, f in enumerate(out_frames + [out_frames[-1]] * hold):
+            f.save(os.path.join(tmp, f"{i:05d}.png"))
+        os.makedirs(dest, exist_ok=True)
+        mp4 = os.path.join(dest, "demo.mp4")
+        subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-framerate", str(fps), "-i", os.path.join(tmp, "%05d.png"),
+                        "-c:v", "libx264", "-crf", "23", "-pix_fmt", "yuv420p", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                        "-movflags", "+faststart", mp4], check=True)
+        print(f"wrote {mp4}: {len(out_frames)} frames at {fps} fps, {os.path.getsize(mp4) / 1e6:.1f} MB")
+        return
+
     # One shared palette keeps colours stable between frames and the file small.
     sample = Image.new("RGB", (out_frames[0].width, out_frames[0].height * 4))
     for i, k in enumerate([0, len(out_frames) // 3, 2 * len(out_frames) // 3, len(out_frames) - 1]):
@@ -141,6 +163,8 @@ if __name__ == "__main__":
         images(dest)
     elif what == "demo":
         demo(dest)
+    elif what == "video":
+        demo(os.path.abspath(arg("--out", os.path.join(REPO, "docs", "media"))), fps=15, width=1600, video=True)
     else:
         print(__doc__)
         sys.exit(1)

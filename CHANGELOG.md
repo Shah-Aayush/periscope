@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.11.0
+
+- **See what the agent is doing.** While Act works, the panel no longer says "deciding what to do". It shows "Reading the page", then the agent's own sentence as the reply arrives, then the action. A timer appears when a step takes more than a few seconds.
+- **See what is coming.** When the agent lines up several actions, they all appear at once, the ones still to come greyed, and "Next: ..." says what it expects to do after that. Actions that did not run are struck through.
+- **Steps name the thing on the page.** A step, and the approval prompt, now say Click button "Create ticket" instead of an internal reference like "element e12".
+
 ## 5.10.0
 
 - **A cleaner panel.** The chat is the only main view. Activity, Console and Network moved behind one developer tools button in the header, which shows a red dot when the page has errors and opens at them.

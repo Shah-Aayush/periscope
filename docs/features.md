@@ -16,6 +16,7 @@ Everything Periscope does, with a one-line way to show it. Use it as a checklist
 |---|---|---|
 | **Ask** | Answers questions about the page you are on, from its text, console errors and failed requests | On the playground: "What's broken here?" |
 | **Act** | Does the task on the page with a visible blue cursor that labels each click and keystroke | Switch to Act: "Create a high priority ticket for Grace Hopper on the Security team about the VPN outage" |
+| **Live progress** | While Act works you see what the agent is doing: reading the page, its own sentence as it decides, the actions it has lined up (the ones to come greyed) and what it expects to do next | Run the Act task above and watch the line under the steps |
 | **Follow-ups** | A short reply ("yes, go ahead", an answer to the agent's question) continues the task you started, in Ask or Act | Start a task, then reply with just the missing detail |
 | **Steering** | A message sent while Act works changes the running task; the agent reads it before its next step | While Act fills the form, send "make it low priority instead" |
 | **Queue** | A question sent while the agent answers waits and runs next; each can be sent now or removed | Send two questions back to back in Ask |

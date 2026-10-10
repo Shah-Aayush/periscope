@@ -893,6 +893,26 @@ async function runAct(task, th = cur()) {
     body.innerHTML = `${stepsHtml(m.steps, ended)}${extra}${m.text ? renderMarkdown(m.text) : ""}`;
     scrollDown();
   };
+  // What is happening right now, under the steps: "Reading the page", "Thinking",
+  // then the model's own sentence as its reply streams in. The second line has
+  // the step, what it said would come next, and a timer once it takes a while.
+  let status = null; // { main, step, hint, since }
+  let ticker = null;
+  const statusSub = () => {
+    const secs = Math.round((Date.now() - status.since) / 1000);
+    return [`Step ${status.step}`, status.hint ? `Next: ${status.hint}` : "", secs >= 3 ? `${secs}s` : ""].filter(Boolean).join(" · ");
+  };
+  const showStatus = (main, patch = {}) => {
+    status = { ...(status ?? { since: Date.now(), step: 1, hint: "" }), ...patch, main };
+    extra = `<div class="thinking"><span class="loader"></span><span class="t-text"><span class="t-main">${esc(main)}</span><span class="t-sub">${esc(statusSub())}</span></span></div>`;
+    const el = body.querySelector(".thinking");
+    // Update in place while it is on screen: redrawing the whole reply for every word would flicker.
+    if (el?.querySelector(".t-main")) { el.querySelector(".t-main").textContent = main; el.querySelector(".t-sub").textContent = statusSub(); }
+    else render();
+    ticker ??= setInterval(() => { const sub = body.querySelector(".thinking .t-sub"); if (sub && status) sub.textContent = statusSub(); }, 1000);
+  };
+  const clearStatus = () => { clearInterval(ticker); ticker = null; status = null; };
+
   // Steering: what the user sends while this runs is shown as a step and read
   // by the agent before its next decision.
   const who = state.profile.assistant;
@@ -941,7 +961,7 @@ async function runAct(task, th = cur()) {
       confirmActions: !!state.settings.confirmActions,
       maxSteps: state.settings.maxSteps ?? 60,
       callTool: toolFor,
-      askChat: (prompt, signal, fullPrompt) => askChat(prompt, { signal, session: actKey, fullPrompt }),
+      askChat: (prompt, signal, fullPrompt, onPartial) => askChat(prompt, { signal, session: actKey, fullPrompt, onChunk: onPartial }),
       wantTitle: fresh,
       resetSession: () => { send({ type: "chat_end", session: actKey }); th.actKey = actKey = `act-${th.key}-${Date.now()}`; },
       // Short prompts after the first step need a helper that falls back to the full one when the session is new.
@@ -949,18 +969,31 @@ async function runAct(task, th = cur()) {
       takeSteer,
       confirm: (s) => new Promise((resolve) => {
         taskUpdate(th, { status: "waiting" });
-        notifyUser(th, `${state.profile.assistant} needs your OK`, `${describeAction(s.tool, s.args)}${th.title ? ` (${th.title})` : ""}`);
+        notifyUser(th, `${state.profile.assistant} needs your OK`, `${describeAction(s.tool, s.args, s.label)}${th.title ? ` (${th.title})` : ""}`);
         th.confirm = (ok) => { taskUpdate(th, { status: "running" }); resolve(ok); };
-        render(`<div class="confirm"><p>${esc(state.profile.assistant)} wants to <strong>${esc(describeAction(s.tool, s.args))}</strong>.${s.thought ? ` ${esc(s.thought)}` : ""}</p><div class="row-actions"><button type="button" class="btn-primary sm" data-confirm="yes">Allow</button><button type="button" class="btn-secondary sm" data-confirm="no">Stop</button></div></div>`);
+        render(`<div class="confirm"><p>${esc(state.profile.assistant)} wants to <strong>${esc(describeAction(s.tool, s.args, s.label))}</strong>.${s.thought ? ` ${esc(s.thought)}` : ""}</p><div class="row-actions"><button type="button" class="btn-primary sm" data-confirm="yes">Allow</button><button type="button" class="btn-secondary sm" data-confirm="no">Stop</button></div></div>`);
       }),
       onEvent: (e) => {
         if (e.kind === "title") { th.title = e.title; taskUpdate(th, { title: e.title }); persist(); }
-        if (e.kind === "thinking") { render(`<span class="thinking"><span class="loader"></span><span>Step ${e.step}: deciding what to do</span></span>`); }
-        if (e.kind === "act") { m.steps.push({ status: "running", title: describeAction(e.tool, e.args), why: e.thought }); render(""); }
-        if (e.kind === "remember") { m.steps.push(e.ok ? { status: "ok", title: `Remembered: ${e.text.slice(0, 140)}` } : { status: "fail", title: "Did not save to memory", result: "It was empty or looked like a secret." }); render(""); }
+        if (e.kind === "observe") showStatus("Reading the page", { step: e.step, hint: e.hint ?? "", since: Date.now() });
+        if (e.kind === "thinking") showStatus("Thinking", { step: e.step, hint: e.hint ?? "" });
+        if (e.kind === "thought") showStatus(e.text, { hint: "" });
+        // A list of actions: show them all at once, the ones still to come greyed.
+        if (e.kind === "plan") { for (const a of e.actions) m.steps.push({ status: "pending", title: describeAction(a.tool, a.args, a.label) }); }
+        if (e.kind === "act") {
+          clearStatus();
+          const queued = m.steps.find((x) => x.status === "pending");
+          if (queued) Object.assign(queued, { status: "running", why: e.thought || undefined });
+          else m.steps.push({ status: "running", title: describeAction(e.tool, e.args, e.label), why: e.thought });
+          render("");
+        }
+        if (e.kind === "skipped") { for (const x of m.steps) if (x.status === "pending") x.status = "skip"; render(); }
+        if (e.kind === "remember") { clearStatus(); m.steps.push(e.ok ? { status: "ok", title: `Remembered: ${e.text.slice(0, 140)}` } : { status: "fail", title: "Did not save to memory", result: "It was empty or looked like a secret." }); render(""); }
         if (e.kind === "result") {
           const s = [...m.steps].reverse().find((x) => x.status === "running");
-          if (s) { s.status = e.ok ? "ok" : "fail"; s.result = e.text.split("\n")[0].slice(0, 200); if (e.ok) s.title = e.text.split("\n")[0].slice(0, 140) || s.title; }
+          // What the tool says it did is the better title ("Clicked button ..."), except for a wait,
+          // where what it waited for says more than "Condition met after 2ms".
+          if (s) { s.status = e.ok ? "ok" : "fail"; s.result = e.text.split("\n")[0].slice(0, 200); if (e.ok && e.tool !== "browser_wait_for") s.title = e.text.split("\n")[0].slice(0, 140) || s.title; }
           render();
         }
       },
@@ -979,6 +1012,8 @@ async function runAct(task, th = cur()) {
     taskUpdate(th, { status: "done" });
     render("");
   } finally {
+    clearStatus();
+    for (const x of m.steps) if (x.status === "pending") x.status = "skip";
     th.confirm?.(false); th.confirm = null;
     th.onSteer = null;
     // Sent too late for this task: run it as the next one.
@@ -995,8 +1030,9 @@ async function runAct(task, th = cur()) {
 
 // ── Human-readable tool names ────────────────────────────────────────────────
 
-function describeAction(tool, args = {}) {
-  const t = args.ref ? `element ${args.ref}` : args.selector ? args.selector : "";
+/** label: what the ref is on the page ('button "Save"'), when the caller knows it. */
+function describeAction(tool, args = {}, label = "") {
+  const t = label || (args.ref ? `element ${args.ref}` : args.selector ? args.selector : "");
   switch (tool) {
     case "browser_click": return `Click ${t || `at ${args.x}, ${args.y}`}`;
     case "browser_type": return `Type "${String(args.text ?? "").slice(0, 40)}"${t ? ` into ${t}` : ""}`;
@@ -1254,7 +1290,7 @@ async function openConversation(id) {
   th.convoCreated = entry.createdAt;
   th.title = entry.title || null;
   for (const m of entry.messages) {
-    const steps = m.steps?.map((s) => (s.status === "running" ? { ...s, status: "fail" } : s)); // it was cut off
+    const steps = m.steps?.map((s) => (s.status === "running" ? { ...s, status: "fail" } : s.status === "pending" ? { ...s, status: "skip" } : s)); // it was cut off
     const msg = steps ? { ...m, steps } : { ...m };
     const el = addMessage(msg, th);
     if (m.role === "assistant") renderReplyBody(el, msg);

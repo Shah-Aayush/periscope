@@ -6,7 +6,7 @@
  *
  *   node e2e/demo.mjs            (from tests/), then: python e2e/make-media.py demo
  *
- * The model's replies are scripted (fixtures/answer-broken.md, plan-ticket.json)
+ * The model's replies are scripted (fixtures/answer-broken.md, plan-ticket-batch.json)
  * so the demo is repeatable; the browser, panel, tools and cursor are all live.
  */
 
@@ -25,7 +25,8 @@ const env = {
   PERISCOPE_CHAT: "bob",
   PERISCOPE_CHAT_BIN: path.join(FX, process.platform === "win32" ? "bob.cmd" : "bob"),
   PERISCOPE_MOCK_ANSWER: path.join(FX, "answer-broken.md"),
-  PERISCOPE_MOCK_PLAN: path.join(FX, "plan-ticket.json"),
+  PERISCOPE_MOCK_PLAN: path.join(FX, "plan-ticket-batch.json"),
+  PERISCOPE_MOCK_STREAM_MS: "30", // replies arrive at a readable pace, so the live status can be seen
 };
 
 const brand = JSON.parse(fs.readFileSync(path.join(REPO, "extension", "brand.json"), "utf8"));
@@ -103,7 +104,7 @@ try {
   await waitFor(`document.querySelector(".msg.assistant .body ol") && document.querySelector("#stop[hidden]")`);
   await sleep(2600);
 
-  scene(`Act: ${who} fills in and submits a form while you watch`);
+  scene(`Act: ${who} says what it will do, then fills in and submits the form`);
   await pv(`document.querySelector("#new-chat").click(); document.querySelector('[data-mode="act"]').click();`);
   await sleep(400);
   await typeSlowly("Create a high priority ticket for Grace Hopper on the Security team about the VPN outage");

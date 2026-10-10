@@ -220,6 +220,33 @@ try {
     expect(await pv(`return document.querySelector("#queue").hidden`), "nothing should be left in the queue");
   });
 
+  // While Act works, the line under the steps says what is happening: reading the
+  // page, then the model's own sentence as its reply streams in; a list of
+  // actions shows at once, with the ones still to come greyed.
+  if (!REAL) await check("Act says what it is doing: its thought as it arrives, and the actions queued", async () => {
+    await swEval(`const [t] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/playground/*" }); await chrome.tabs.reload(t.id); return 1;`);
+    await sleep(1200);
+    await pv(`window.__live = []; window.__lt = setInterval(() => {
+        const th = document.querySelector(".thread:not([hidden])");
+        window.__live.push({ main: th?.querySelector(".thinking .t-main")?.textContent ?? "", sub: th?.querySelector(".thinking .t-sub")?.textContent ?? "", pending: th?.querySelectorAll(".step.pending").length ?? 0, steps: th?.querySelectorAll(".step").length ?? 0 });
+      }, 15);
+      document.querySelector("#new-chat").click(); document.querySelector('[data-mode="act"]').click();
+      const i = document.querySelector("#input"); i.value = "MOCK_PLAN:ticket-batch Create the ticket"; document.querySelector("#send").click();`);
+    await waitFor(`document.querySelector(".thread:not([hidden]) .step.pending")`, 15000).catch(() => {});
+    await shot("live");
+    await waitFor(`!document.querySelector("#stop:not([hidden])") && [...document.querySelectorAll(".thread:not([hidden]) .msg.assistant .body")].pop()?.innerText.includes("1043")`, 30000);
+    const live = await pv(`clearInterval(window.__lt); return window.__live`);
+    const mains = [...new Set(live.map((s) => s.main).filter(Boolean))];
+    expect(mains.includes("Reading the page"), `phases seen: ${JSON.stringify(mains)}`);
+    // The sentence showed (at least partly) before any step existed, then in full.
+    expect(live.some((s) => s.steps === 0 && s.main.startsWith("Fill in the ticket")), `the thought never showed before the first action: ${JSON.stringify(mains)}`);
+    expect(!mains.some((m) => /deciding what to do/.test(m)), "the old fixed text is still shown");
+    expect(live.some((s) => s.pending >= 1 && s.steps === 3), `queued actions were not listed: ${JSON.stringify([...new Set(live.map((s) => `${s.steps}/${s.pending}`))])}`);
+    expect(live.some((s) => /^Step 2 · Next: confirm it was created/.test(s.sub)), `the next hint did not show: ${JSON.stringify([...new Set(live.map((s) => s.sub))])}`);
+    expect(await pv(`return document.querySelectorAll(".thread:not([hidden]) .step.pending").length === 0`), "nothing should be left queued");
+    return `${mains.length} status texts, e.g. "${mains.find((m) => m.startsWith("Fill"))}"`;
+  });
+
   if (!REAL) await check("Act follows a link that opens in a new tab", async () => {
     await pv(`document.querySelector("#new-chat").click(); document.querySelector('[data-mode="act"]').click();
       const i = document.querySelector("#input"); i.value = "MOCK_PLAN:newtab Open the onboarding page"; document.querySelector("#send").click();`);
