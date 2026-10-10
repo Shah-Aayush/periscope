@@ -164,8 +164,12 @@ function build(name, out) {
 function scan(name, dir) {
   const fl = loadFlavor(name);
   const patterns = (fl.forbidden ?? []).map((p) => new RegExp(p, "gi"));
+  // Names are checked for every file, images and videos included: their content cannot be read here.
+  const pathPatterns = [...(fl.forbidden ?? []), ...(fl.forbiddenPaths ?? [])].map((p) => new RegExp(p, "i"));
   let problems = 0;
   for (const f of gitFiles(dir)) {
+    const bad = pathPatterns.find((re) => re.test(f));
+    if (bad) { problems++; console.log(`  forbidden name: ${f} (matches ${bad.source})`); }
     if (/\.(png|jpe?g|gif|woff2?|ico|mp4|webm|mov|zip)$/i.test(f)) continue;
     const allows = (fl.allow ?? []).filter((a) => a.file === f);
     if (allows.some((a) => a.pattern === "")) continue;

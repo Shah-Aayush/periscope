@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.11.1
+
+- Removed a test video that was packed into the 5.11.0 download by mistake. Nothing else changed.
+
 ## 5.11.0
 
 - **See what the agent is doing.** While Act works, the panel no longer says "deciding what to do". It shows "Reading the page", then the agent's own sentence as the reply arrives, then the action. A timer appears when a step takes more than a few seconds.

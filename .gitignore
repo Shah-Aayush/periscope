@@ -10,6 +10,7 @@
 # Test harness
 tests/node_modules/
 tests/e2e/out/
+tests/out/
 
 # Packaging
 *.zip
