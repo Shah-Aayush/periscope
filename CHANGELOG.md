@@ -4,6 +4,9 @@
 
 - **Tab group names you can read.** Chrome only shows about 22 characters of a group's name, so the state now comes first as one mark: a check mark when the task is done, a question mark while the agent is waiting for you. Names are kept to what fits.
 - **Clearer steps.** A step that reads something says so ("Read the page", "Check network requests") instead of showing the raw output; hover a step to see what came back.
+- **A finished task shows its result, not its retries.** The folded line says "11 steps"; a step the agent had to retry on the way shows when you open the list. The failure count still shows when the task did not finish.
+- **Form filling says what went wrong.** When a field cannot be filled, the result names the field and the reason, so the agent can fix just that one. A dropdown now accepts a close match, such as "Security team" for "Security".
+- Fixed: a scaled full-page screenshot could come out a few hundred pixels over its size budget.
 
 ## 5.11.1
 

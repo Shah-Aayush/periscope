@@ -452,6 +452,13 @@
       if (el.multiple) o.selected = match;
       if (match) { picked.push(clean(o.textContent)); if (!el.multiple) { setNativeValue(el, o.value); break; } }
     }
+    if (!picked.length && !el.multiple && wanted.length === 1 && wanted[0]) {
+      const near = [...el.options].filter((o) => {
+        const label = clean(o.textContent).toLowerCase();
+        return o.value !== "" && label && (label.includes(wanted[0]) || wanted[0].includes(label));
+      });
+      if (near.length === 1) { picked.push(clean(near[0].textContent)); setNativeValue(el, near[0].value); }
+    }
     if (!picked.length) return { ok: false, error: `No option matches ${JSON.stringify(values)}. Options: ${[...el.options].slice(0, 20).map((o) => clean(o.textContent, 30)).join(", ")}` };
     fire(el, "input"); fire(el, "change");
     return { ok: true, selected: picked };

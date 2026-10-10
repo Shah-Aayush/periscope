@@ -654,7 +654,7 @@ const newConvoId = () => `${Date.now().toString(36)}${Math.random().toString(36)
 function persist() {
   const all = {};
   for (const th of [...new Set(state.threads.values())].slice(-20)) {
-    if (th.messages.length) all[th.key] = { id: th.convoId, created: th.convoCreated, taskId: th.taskId, title: th.title, page: th.page, messages: th.messages.slice(-40).map((m) => ({ role: m.role, text: m.text, steps: m.steps })) };
+    if (th.messages.length) all[th.key] = { id: th.convoId, created: th.convoCreated, taskId: th.taskId, title: th.title, page: th.page, messages: th.messages.slice(-40).map((m) => ({ role: m.role, text: m.text, steps: m.steps, outcome: m.outcome })) };
   }
   chrome.storage.session.set({ periscopeThreads: all }).catch(() => {});
   scheduleHistory();
@@ -712,15 +712,16 @@ async function restore() {
 
 function renderReplyBody(el, m) {
   const body = el.querySelector(".body");
-  body.innerHTML = stepsHtml(m.steps, true) + renderMarkdown(m.text ?? "");
+  body.innerHTML = stepsHtml(m.steps, true, m.outcome) + renderMarkdown(m.text ?? "");
 }
 
 /** The steps of an Act reply: all of them while it runs, folded into one line once it is done. */
-function stepsHtml(steps = [], done = false) {
+function stepsHtml(steps = [], done = false, outcome = "") {
   if (!steps.length) return "";
   const list = `<ol class="steps">${steps.map(stepHtml).join("")}</ol>`;
   if (!done || steps.length < 3) return list;
-  const failed = steps.filter((x) => x.status === "fail").length;
+  // When the task was completed, a step it retried on the way is detail (open the list to see it).
+  const failed = outcome === "done" ? 0 : steps.filter((x) => x.status === "fail").length;
   return `<details class="steps-fold"><summary>${icon("chevronRight", 12)}<span>${steps.length} steps${failed ? ` · ${failed} failed` : ""}</span></summary>${list}</details>`;
 }
 
@@ -893,7 +894,7 @@ async function runAct(task, th = cur()) {
   let ended = false;
   const render = (x) => {
     if (x !== undefined) extra = x;
-    body.innerHTML = `${stepsHtml(m.steps, ended)}${extra}${m.text ? renderMarkdown(m.text) : ""}`;
+    body.innerHTML = `${stepsHtml(m.steps, ended, m.outcome)}${extra}${m.text ? renderMarkdown(m.text) : ""}`;
     scrollDown();
   };
   // What is happening right now, under the steps: "Reading the page", "Thinking",
@@ -1005,12 +1006,14 @@ async function runAct(task, th = cur()) {
     else if (result.ask) m.text = `**${state.profile.assistant} needs your input:** ${result.ask}`;
     else if (result.stopped) m.text = "_Stopped._";
     else if (result.error) m.text = `**Could not finish:** ${result.error}`;
+    m.outcome = result.done ? "done" : result.ask ? "ask" : result.stopped ? "stopped" : "error";
     ended = true;
     taskUpdate(th, { status: result.ask ? "waiting" : "done" });
     if (!result.stopped) notifyUser(th, result.ask ? `${state.profile.assistant} needs you${th.title ? `: ${th.title}` : ""}` : result.done ? `${state.profile.assistant} finished${th.title ? `: ${th.title}` : ""}` : `${state.profile.assistant} could not finish${th.title ? `: ${th.title}` : ""}`, result.ask ?? result.done ?? result.error);
     render("");
   } catch (err) {
     m.text = err.name === "AbortError" ? "_Stopped._" : `**Could not finish:** ${err.message}`;
+    m.outcome = err.name === "AbortError" ? "stopped" : "error";
     ended = true;
     taskUpdate(th, { status: "done" });
     render("");

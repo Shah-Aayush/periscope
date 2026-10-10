@@ -138,6 +138,26 @@ try {
     return textOf(r).split("\n")[0];
   });
 
+  await check("browser_fill_form says which field failed; a dropdown takes a close match", async () => {
+    const team = ref(/combobox "Team".*\[ref=(e\d+)\]/);
+    // "Security team" is not an option, but only "Security" can be meant.
+    const near = await mcp.callTool({ name: "browser_fill_form", arguments: { fields: [{ ref: team, value: "Security team" }] } });
+    expect(!near.isError && textOf(near).includes("selected Security"), textOf(near));
+    const bad = await mcp.callTool({
+      name: "browser_fill_form", arguments: {
+        fields: [
+          { ref: ref(/textbox "Work email".*\[ref=(e\d+)\]/), value: "ada@example.com" },
+          { ref: team, value: "Marketing" },
+        ],
+      },
+    });
+    const line = textOf(bad).split("\n")[0];
+    // The first line is what the agent's history and the helper log keep.
+    expect(bad.isError && /^1 of 2 fields filled\. Not filled: e\d+: No option matches \["Marketing"\]/.test(line), line);
+    await mcp.callTool({ name: "browser_fill_form", arguments: { fields: [{ ref: team, value: "Security" }] } });
+    return line.slice(0, 90);
+  });
+
   await check("browser_click submits; page shows result", async () => {
     const r = await mcp.callTool({ name: "browser_click", arguments: { ref: ref(/button "Create ticket".*\[ref=(e\d+)\]/) } });
     expect(!r.isError, textOf(r));

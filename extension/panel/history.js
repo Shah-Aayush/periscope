@@ -28,6 +28,7 @@ function trimMessage(m) {
   if (Array.isArray(m.steps) && m.steps.length) {
     out.steps = m.steps.slice(-MAX_STEPS).map((s) => ({ status: String(s?.status ?? ""), title: String(s?.title ?? "").slice(0, 300) }));
   }
+  if (typeof m.outcome === "string" && m.outcome) out.outcome = m.outcome.slice(0, 20);
   return out;
 }
 

@@ -139,8 +139,8 @@ async function fitImage(b64, { maxEdge = 1568, maxPixels = 1_200_000, maxBytes =
   let best = null;
   for (let attempt = 0; attempt < 8; attempt++) {
     const quality = [0.8, 0.65, 0.5][attempt % 3];
-    const w = Math.max(1, Math.round(width * scale));
-    const h = Math.max(1, Math.round(height * scale));
+    const w = Math.max(1, Math.floor(width * scale));
+    const h = Math.max(1, Math.floor(height * scale));
     const canvas = new OffscreenCanvas(w, h);
     canvas.getContext("2d").drawImage(bmp, 0, 0, w, h);
     const blob = await canvas.convertToBlob({ type: "image/jpeg", quality });
@@ -586,8 +586,10 @@ const tools = {
       }
     }
     await cursorDone(tab.id);
-    const failed = results.filter((r) => r.startsWith("ERR")).length;
-    const out = `${fields.length - failed} of ${fields.length} fields filled.\n${results.join("\n")}`;
+    const errors = results.filter((r) => r.startsWith("ERR"));
+    const failed = errors.length;
+    const why = failed ? ` Not filled: ${errors.map((r) => r.replace(/^ERR\s+/, "").split("\n")[0].slice(0, 120)).join("; ")}` : "";
+    const out = `${fields.length - failed} of ${fields.length} fields filled.${why}\n${results.join("\n")}`;
     return failed ? fail(out) : text(out);
   },
 
