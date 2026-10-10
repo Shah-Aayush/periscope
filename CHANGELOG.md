@@ -2,7 +2,7 @@
 
 ## 5.11.1
 
-- Removed a test video that was packed into the 5.11.0 download by mistake. Nothing else changed.
+- Housekeeping: removed a test file that had been committed to the repository by mistake. The downloads were not affected, and nothing else changed.
 
 ## 5.11.0
 
