@@ -21,7 +21,7 @@ const { randomUUID } = require("crypto");
 const { bridgePath } = require("../shared/bridge-path");
 const { TOOLS, TOOL_TIMEOUTS } = require("./tools");
 
-const SERVER_VERSION = "5.12.0";
+const SERVER_VERSION = "5.12.1";
 const PIPE_PATH = bridgePath();
 const SUPPORTED_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -147,10 +147,11 @@ async function handle(msg) {
         protocolVersion,
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "periscope", title: "Periscope", version: SERVER_VERSION },
+        // The client adds this to every turn, so it stays short; the tool
+        // descriptions carry the details.
         instructions:
-          "Periscope controls the user's real Chrome browser (their tabs, their logins). " +
-          "Start with browser_snapshot to get element refs, then act with browser_click / browser_type using those refs. " +
-          "Use browser_console and browser_network to debug a web app, and browser_handoff when the user must do something themselves (sign in, MFA, CAPTCHA).",
+          "Drives the user's real Chrome (their tabs and logins). " +
+          "Call browser_snapshot for element refs before you click or type, and browser_handoff when the user must act themselves.",
       });
     }
     case "ping":

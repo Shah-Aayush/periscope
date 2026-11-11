@@ -4,7 +4,7 @@
 // Output is one JSON event per line. The parser reads assistant text from any
 // of the shapes Bob Shell emits for it (streamed message content, the
 // attempt_completion tool result, or the final result event) and never shows
-// the echoed user prompt or thinking blocks.
+// the echoed user prompt, thinking blocks or reasoning chunks.
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
@@ -17,6 +17,10 @@ function nvmBobs(home) {
       .map((v) => path.join(base, v, "bin", "bob"));
   } catch { return []; }
 }
+
+// Bob keeps its read tools (scoped to Periscope's own work folder) and loses
+// the rest.
+const DISABLED_TOOL_GROUPS = ["edit", "execute", "browser", "artifact", "subtask", "subagent", "mode", "todo"];
 
 const text = (v) => (typeof v === "string" ? v : Array.isArray(v) ? v.map((p) => (typeof p === "string" ? p : p?.text ?? "")).join("") : v?.text ?? "");
 
@@ -32,9 +36,21 @@ module.exports = {
     ? [path.join(process.env.APPDATA || "", "npm", "bob.cmd"), path.join(process.env.LOCALAPPDATA || "", "IBM", "bob", "bin", "bob.exe")]
     : [...nvmBobs(home), path.join(home, ".local", "bin", "bob"), "/opt/homebrew/bin/bob", "/usr/local/bin/bob", "/usr/bin/bob"],
   versionArgs: ["--version"],
-  // --disable-mcp: the panel only needs an answer, and starting every MCP
-  // server the user has configured (some run in Docker) on each question is slow.
-  invocation: (prompt) => ({ args: ["run", "-f", "stream-json", "--accept-license", "--disable-mcp"], stdin: prompt }),
+  // Every run only needs text back: Ask answers, and Act returns a plan that
+  // Periscope carries out itself. Headless `bob run` runs tools without asking,
+  // and the prompt holds untrusted page text, so the run is pinned to ask mode
+  // with every tool group that could change files, run commands, browse or
+  // hand off work turned off. --disable-mcp also skips starting the user's MCP
+  // servers (some run in Docker) on every question, which is slow.
+  invocation: (prompt) => ({
+    args: [
+      "run", "-f", "stream-json", "--accept-license",
+      "--mode", "ask",
+      "--disable-mcp", "--disable-subagents",
+      "--disable-tool-groups", DISABLED_TOOL_GROUPS.join(","),
+    ],
+    stdin: prompt,
+  }),
   // Long-lived sessions: `bob acp` (Agent Client Protocol). Measured on 2.0.5:
   // a session takes ~8 s to open once, then ~2 s per prompt, against ~11 s for
   // every `bob run`. --trust covers only Periscope's own work folder; ACP signs
@@ -67,6 +83,7 @@ module.exports = {
         const type = o.type;
         if (type === "message" || type === "assistant") {
           if ((o.role ?? "assistant") !== "assistant") return; // the echoed prompt
+          if (o.isReasoning) return; // Bob 2 streams its reasoning as flagged message chunks
           // "delta" is either the piece of text or just a true/false flag next to "content".
           const piece = o.delta && typeof o.delta !== "boolean" ? o.delta : (o.content ?? o.text);
           say(text(piece));

@@ -35,6 +35,7 @@ const TOOLS = [
         url: { type: "string", description: "URL for action=new." },
       },
     },
+    annotations: { readOnlyHint: false, destructiveHint: true },
   },
   {
     name: "browser_navigate",
@@ -44,6 +45,7 @@ const TOOLS = [
       properties: { url: { type: "string" }, tabId },
       required: ["url"],
     },
+    annotations: { readOnlyHint: false, destructiveHint: true },
   },
   {
     name: "browser_snapshot",
@@ -93,6 +95,7 @@ const TOOLS = [
         modifiers: { type: "array", items: { type: "string", enum: ["Alt", "Control", "Meta", "Shift"] } },
       },
     },
+    annotations: { readOnlyHint: false, destructiveHint: true },
   },
   {
     name: "browser_type",
@@ -107,6 +110,7 @@ const TOOLS = [
       },
       required: ["text"],
     },
+    annotations: { readOnlyHint: false, destructiveHint: true },
   },
   {
     name: "browser_fill_form",
@@ -130,6 +134,7 @@ const TOOLS = [
       },
       required: ["fields"],
     },
+    annotations: { readOnlyHint: false, destructiveHint: true },
   },
   {
     name: "browser_select_option",
@@ -139,6 +144,7 @@ const TOOLS = [
       properties: { ...target, tabId, values: { type: "array", items: { type: "string" } } },
       required: ["values"],
     },
+    annotations: { readOnlyHint: false, destructiveHint: true },
   },
   {
     name: "browser_press_key",
@@ -148,11 +154,13 @@ const TOOLS = [
       properties: { key: { type: "string" }, tabId },
       required: ["key"],
     },
+    annotations: { readOnlyHint: false, destructiveHint: true },
   },
   {
     name: "browser_hover",
     description: "Move the mouse over an element to reveal menus or tooltips.",
     inputSchema: { type: "object", properties: { ...target, ...point, tabId } },
+    annotations: { readOnlyHint: false, destructiveHint: false },
   },
   {
     name: "browser_drag",
@@ -165,6 +173,7 @@ const TOOLS = [
         tabId,
       },
     },
+    annotations: { readOnlyHint: false, destructiveHint: true },
   },
   {
     name: "browser_scroll",
@@ -177,6 +186,7 @@ const TOOLS = [
         amount: { type: "number", description: "Pixels. Default: about one screen." },
       },
     },
+    annotations: { readOnlyHint: false, destructiveHint: false },
   },
   {
     name: "browser_screenshot",
@@ -211,6 +221,7 @@ const TOOLS = [
       properties: { expression: { type: "string" }, tabId },
       required: ["expression"],
     },
+    annotations: { readOnlyHint: false, destructiveHint: true },
   },
   {
     name: "browser_console",
@@ -265,6 +276,7 @@ const TOOLS = [
         height: { type: "number" },
       },
     },
+    annotations: { readOnlyHint: false, destructiveHint: false },
   },
   {
     name: "browser_handle_dialog",
@@ -273,6 +285,7 @@ const TOOLS = [
       type: "object",
       properties: { tabId, accept: { type: "boolean", description: "Default true." }, promptText: { type: "string" } },
     },
+    annotations: { readOnlyHint: false, destructiveHint: true },
   },
   {
     name: "browser_audit",
@@ -301,6 +314,7 @@ const TOOLS = [
       },
       required: ["message"],
     },
+    annotations: { readOnlyHint: false, destructiveHint: false },
   },
 ];
 

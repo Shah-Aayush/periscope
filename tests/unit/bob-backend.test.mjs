@@ -27,6 +27,29 @@ test("invocation uses the Bob Shell 2 headless command, prompt on stdin", () => 
   }
 });
 
+test("headless runs are pinned to ask mode with risky tool groups off", () => {
+  const { args } = bob.invocation("PROMPT");
+  assert.equal(args[args.indexOf("--mode") + 1], "ask");
+  assert.ok(args.includes("--disable-mcp"));
+  assert.ok(args.includes("--disable-subagents"));
+  const groups = args[args.indexOf("--disable-tool-groups") + 1].split(",");
+  for (const g of ["edit", "execute", "browser", "artifact", "subtask", "subagent", "mode", "todo"]) {
+    assert.ok(groups.includes(g), `${g} is disabled`);
+  }
+  assert.ok(!args.includes("PROMPT"), "page text never goes on the command line");
+});
+
+test("drops Bob 2 reasoning chunks", () => {
+  const r = feed([
+    { type: "message", role: "assistant", content: "The user wants a summary", isReasoning: true },
+    { type: "message", role: "assistant", content: "It is ", delta: true },
+    { type: "message", role: "assistant", content: "Still thinking", isReasoning: true, delta: true },
+    { type: "message", role: "assistant", content: "a demo.", delta: true },
+    { type: "result", status: "success" },
+  ]);
+  assert.equal(r.text, "It is a demo.");
+});
+
 test("streams assistant message content, skipping the echoed prompt and thinking", () => {
   const r = feed([
     { type: "message", role: "user", content: "What is this page?" },

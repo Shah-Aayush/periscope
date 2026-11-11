@@ -91,3 +91,25 @@ test("MCP tool list matches the tools the extension implements", () => {
   assert.deepEqual([...declared].filter((n) => !implemented.has(n)), [], "declared in MCP but not implemented");
   assert.deepEqual([...implemented].filter((n) => !declared.has(n)), [], "implemented but not exposed over MCP");
 });
+
+test("every tool says whether it is read-only, and page-changing tools are marked destructive", () => {
+  for (const t of TOOLS) {
+    assert.equal(typeof t.annotations?.readOnlyHint, "boolean", `${t.name} has readOnlyHint`);
+    if (!t.annotations.readOnlyHint) assert.equal(typeof t.annotations.destructiveHint, "boolean", `${t.name} has destructiveHint`);
+  }
+  const ann = Object.fromEntries(TOOLS.map((t) => [t.name, t.annotations]));
+  for (const n of ["browser_click", "browser_type", "browser_navigate", "browser_fill_form", "browser_evaluate"]) {
+    assert.equal(ann[n].destructiveHint, true, `${n} is destructive`);
+  }
+  for (const n of ["browser_snapshot", "browser_get_text", "browser_screenshot", "browser_console", "browser_network"]) {
+    assert.equal(ann[n].readOnlyHint, true, `${n} is read-only`);
+  }
+});
+
+test("server instructions stay short, since the client adds them to every turn", async () => {
+  const s = startServer();
+  const r = await s.request(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } });
+  s.p.kill();
+  assert.ok(r.result.instructions.length > 0);
+  assert.ok(r.result.instructions.length <= 200, `instructions are ${r.result.instructions.length} characters`);
+});
