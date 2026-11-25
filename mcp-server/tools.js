@@ -304,7 +304,7 @@ const TOOLS = [
   },
   {
     name: "browser_handoff",
-    description: "Pause and ask the user to do something in the browser themselves (sign in, pass MFA or a CAPTCHA, choose a file, confirm a purchase). Shows a card on the page and waits until they click Continue. Returns their optional note.",
+    description: "Pause and ask the user to do something in the browser themselves (sign in, pass MFA or a CAPTCHA, choose a file, confirm a purchase). Shows a card on the page and waits until they click Continue. Returns their optional note. If the user turned off hand-off cards in Periscope settings, it returns an error at once and shows nothing; then ask the user in chat instead.",
     inputSchema: {
       type: "object",
       properties: {

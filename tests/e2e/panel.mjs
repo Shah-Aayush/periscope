@@ -476,6 +476,21 @@ try {
     }
   });
 
+  if (!REAL) await check("Settings: the hand-off card toggle is on by default and is saved", async () => {
+    const saved = `(await chrome.storage.local.get("periscopeSettings")).periscopeSettings?.allowHandoff`;
+    const setHandoff = (on) => pv(`const c = document.querySelector("#set-handoff"); c.checked = ${on}; c.dispatchEvent(new Event("change", { bubbles: true }))`);
+    try {
+      await pv(`document.querySelector("#open-settings").click()`);
+      await waitFor(`document.querySelector("#set-handoff").checked === true`, 3000);
+      await setHandoff(false);
+      await waitFor(`${saved} === false`, 3000);
+    } finally {
+      await setHandoff(true);
+      await waitFor(`${saved} === true`, 3000);
+      await pv(`document.querySelector("#close-settings").click()`);
+    }
+  });
+
   await check("Settings drawer shows connection and access", async () => {
     await pv(`document.querySelector("#open-settings").click()`);
     await sleep(300);

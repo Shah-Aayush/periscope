@@ -1334,6 +1334,7 @@ function renderSettings() {
   $("#set-notify").checked = s.notify !== false;
   $("#set-cursor").checked = s.showCursor !== false;
   $("#set-scripts").checked = s.allowScripts !== false;
+  $("#set-handoff").checked = s.allowHandoff !== false;
   $("#set-background").checked = s.backgroundWork !== false;
   $("#set-group").checked = s.groupTabs !== false;
   $("#set-group-only").checked = !!s.groupOnly;
@@ -1369,6 +1370,7 @@ $("#set-confirm").addEventListener("change", (e) => saveSetting({ confirmActions
 $("#set-notify").addEventListener("change", (e) => saveSetting({ notify: e.target.checked }));
 $("#set-cursor").addEventListener("change", (e) => saveSetting({ showCursor: e.target.checked }));
 $("#set-scripts").addEventListener("change", (e) => saveSetting({ allowScripts: e.target.checked }));
+$("#set-handoff").addEventListener("change", (e) => saveSetting({ allowHandoff: e.target.checked }));
 $("#set-background").addEventListener("change", (e) => saveSetting({ backgroundWork: e.target.checked }));
 $("#set-group").addEventListener("change", (e) => saveSetting({ groupTabs: e.target.checked }));
 $("#set-group-only").addEventListener("change", (e) => saveSetting({ groupOnly: e.target.checked }));

@@ -21,6 +21,7 @@ const Sec = globalThis.PeriscopeSecurity;
 const DEFAULT_SETTINGS = {
   ideAccess: "full", // "full" | "read" | "off"
   allowScripts: true, // browser_evaluate
+  allowHandoff: true, // browser_handoff shows its "Your turn" card on the page
   showCursor: true,
   blockedSites: [], // hostnames the assistant may never touch
   confirmActions: false, // panel Act mode asks before each action
@@ -909,7 +910,9 @@ const tools = {
     return text(`Pointed at ${t.label}.`);
   },
 
-  async browser_handoff(args) {
+  async browser_handoff(args, settings) {
+    // Checked first: when off, nothing is shown and no tab is brought forward.
+    if (settings.allowHandoff === false) throw new ToolError("Hand-off cards are turned off in Periscope settings, so nothing was shown. Ask the user in chat instead and wait for their reply.");
     const tab = await resolveTab(args);
     assertScriptable(tab);
     // The user has to see this, so bring the tab forward whatever the setting.

@@ -118,7 +118,7 @@ Any other MCP client works too. The server is plain stdio: `node /path/to/perisc
 
 ![The agent's cursor about to click the Team field](docs/images/cursor-in-action.png)
 
-**Handing over to you.** When a step needs a human (signing in, MFA, a CAPTCHA, confirming a payment), the agent asks and waits. You do it, click **Continue**, and it carries on.
+**Handing over to you.** When a step needs a human (signing in, MFA, a CAPTCHA, confirming a payment), the agent asks and waits. You do it, click **Continue**, and it carries on. If you would rather be asked in chat, turn off "Let agents ask me to take over with a card on the page" in Settings.
 
 ![The "Your turn" card asking the user to sign in](docs/images/handoff.png)
 
@@ -126,7 +126,7 @@ Any other MCP client works too. The server is plain stdio: `node /path/to/perisc
 
 ![Console, Network and a diagnosis in the chat](docs/images/debugging.png)
 
-**Activity and settings.** Every action from an MCP client or the panel is listed with its result and timing. Settings control what MCP clients may do (full, read only, off), the cursor, script access, and sites the agent must never touch.
+**Activity and settings.** Every action from an MCP client or the panel is listed with its result and timing. Settings control what MCP clients may do (full, read only, off), the cursor, script access, whether agents may hand over to you with a card on the page, and sites the agent must never touch.
 
 ![Activity log and settings](docs/images/activity-settings.png)
 
@@ -166,7 +166,7 @@ MCP clients see these as the `periscope` server. Element refs like `e12` come fr
 | `browser_resize` | Emulate mobile, tablet or custom viewport sizes |
 | `browser_handle_dialog` | Accept or dismiss `alert`, `confirm` and `prompt` dialogs |
 | `browser_highlight` | Point at an element to show the user where something is |
-| `browser_handoff` | Ask the user to do something (sign in, MFA) and wait for them |
+| `browser_handoff` | Ask the user to do something (sign in, MFA) and wait for them. Can be turned off in Settings |
 
 ---
 

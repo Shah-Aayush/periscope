@@ -324,6 +324,27 @@ try {
     expect(!r.isError && textOf(r).includes("Continue"), textOf(r));
   });
 
+  await check("browser_handoff turned off returns at once and shows no card", async () => {
+    const sw = (await (await fetch(`http://127.0.0.1:${chrome.port}/json/list`)).json()).find((t) => t.type === "service_worker" && t.url.includes(EXT_ID));
+    const { cdpConnect } = await import("./lib.mjs");
+    const s = await cdpConnect(sw.webSocketDebuggerUrl);
+    const run = (expr) => s.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
+    await run("periscope.tools.saveSettings({ allowHandoff: false })");
+    try {
+      const t0 = Date.now();
+      const r = await mcp.callTool({ name: "browser_handoff", arguments: { message: "Please sign in, then click Continue.", timeoutMs: 20000 } });
+      expect(r.isError && textOf(r).includes("turned off") && textOf(r).includes("in chat"), textOf(r));
+      expect(Date.now() - t0 < 5000, `took ${Date.now() - t0}ms; it should return at once`);
+      const page = await attachPage(chrome, "/playground/");
+      const b = await findOverlayButton(page, "Continue");
+      page.close();
+      expect(!b, "a hand-off card is on the page although hand-off is off");
+    } finally {
+      await run("periscope.tools.saveSettings({ allowHandoff: true })");
+      s.close();
+    }
+  });
+
   console.log("\nSafety");
   await check("pause blocks tools, resume restores", async () => {
     const page = await attachPage(chrome, "/playground/");

@@ -64,6 +64,12 @@ test("notifications get no reply and tools/list returns every tool", async () =>
   } finally { s.p.kill(); }
 });
 
+test("browser_handoff tells the agent what to do when the user turned it off", () => {
+  const t = TOOLS.find((x) => x.name === "browser_handoff");
+  assert.match(t.description, /turned off/);
+  assert.match(t.description, /in chat/);
+});
+
 test("unknown method and unknown tool return JSON-RPC errors", async () => {
   const s = startServer();
   try {

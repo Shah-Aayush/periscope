@@ -4,6 +4,7 @@
 
 - **Bob Shell runs read-only.** Ask and Act only need text back, since Periscope carries out the steps of an Act task itself. Each `bob run` now uses ask mode with the edit, command, browser and sub-agent tools turned off, so text on a page cannot get the model to change your files or run commands. Its reasoning no longer shows up in the answer.
 - **MCP clients can tell which tools change things.** Every tool now says whether it only reads, and the ones that act on the page (click, type, navigate, fill a form, run a script, and so on) are marked destructive. Clients that show tool annotations list this in their MCP settings.
+- **Turn off hand-off cards.** A new setting, "Let agents ask me to take over with a card on the page", is on by default. Turn it off and `browser_handoff` shows nothing: it returns at once and tells the agent to ask you in chat instead.
 - Shorter MCP server instructions. Some clients now add them to every turn, so they are kept to one or two lines.
 
 ## 5.12.0
