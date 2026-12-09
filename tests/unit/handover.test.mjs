@@ -148,3 +148,8 @@ test("secret and file requests are not accepted from the bridge socket", () => {
   const clientHandler = src.slice(src.indexOf("function handleClientMessage"), src.indexOf("function errorResult"));
   assert.ok(!/secret|file_check|file_read/.test(clientHandler));
 });
+
+test("the command shown in the approval keeps arguments with spaces or quotes visible", () => {
+  assert.equal(H.displayCommand(["/bin/sh", "-c", 'cat > "$0"', "/tmp/a b/{name}.txt"]), `/bin/sh -c 'cat > "$0"' '/tmp/a b/{name}.txt'`);
+  assert.equal(H.displayCommand(["gh", "secret", "set", "{name}"]), "gh secret set {name}");
+});

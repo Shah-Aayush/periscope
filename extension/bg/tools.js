@@ -16,7 +16,7 @@ import * as capture from "./capture.js";
 import { waitForReady, countPending, readinessNote } from "./ready.js";
 import { createWatcher, SLICE_DEFAULT_S, SLICE_MAX_S } from "./watch.js";
 import * as approvals from "./approvals.js";
-import { findDestination, secretNameError, buildArgv, isMasked, acceptAllows, humanSize } from "./handover.js";
+import { findDestination, secretNameError, buildArgv, isMasked, acceptAllows, humanSize, displayCommand } from "./handover.js";
 
 const Sec = globalThis.PeriscopeSecurity;
 
@@ -1114,7 +1114,7 @@ const tools = {
         ["Element", `${el.label}${el.password ? " (password field)" : ""}`, true],
         ...(reveal ? [["Show button", `${reveal.label}, clicked to show the value and again to hide it`, true]] : []),
         ["Destination", dest.name, true],
-        ["Runs", argv.join(" ")],
+        ["Runs", displayCommand(argv)],
       ],
       note: "The value goes straight to the command's input. The agent never sees it, only whether it was delivered and how many characters it had. The element is outlined on the page.",
       approveLabel: "Send",

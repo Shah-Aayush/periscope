@@ -98,3 +98,8 @@ export function humanSize(n) {
   if (n < 1048576) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;
   return `${(n / 1048576).toFixed(1)} MB`;
 }
+
+/** An argument list as one line for people to read, quoting what needs it (display only: nothing is ever run from this string). */
+export function displayCommand(argv) {
+  return argv.map((a) => (/^[\w@%+=:,./~{}-]+$/.test(a) ? a : `'${a.replace(/'/g, "'\\''")}'`)).join(" ");
+}

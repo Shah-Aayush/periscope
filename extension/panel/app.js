@@ -13,7 +13,7 @@ import { runAgent, ACTING } from "./agent.js";
 import { FOLLOW_UP_RULE, formatConversation, conversationSection } from "./conversation.js";
 import * as memory from "./memory.js";
 import * as history from "./history.js";
-import { parseCommandLine, validDestination, DEST_NAME_RE, validFolder } from "../bg/handover.js";
+import { parseCommandLine, validDestination, DEST_NAME_RE, validFolder, displayCommand } from "../bg/handover.js";
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -1347,7 +1347,7 @@ function renderSettings() {
   if (document.activeElement !== $("#set-steps")) $("#set-steps").value = String(s.maxSteps ?? 60);
   renderMemory();
   renderHistory();
-  $("#dest-list").innerHTML = (s.secretDestinations ?? []).map((d) => `<li><span><strong>${esc(d.name)}</strong><br><code>${esc(d.argv.map(quoteArg).join(" "))}</code></span><button type="button" data-undest="${esc(d.name)}" aria-label="Remove ${esc(d.name)}">${icon("close", 12)}</button></li>`).join("");
+  $("#dest-list").innerHTML = (s.secretDestinations ?? []).map((d) => `<li><span><strong>${esc(d.name)}</strong><br><code>${esc(displayCommand(d.argv))}</code></span><button type="button" data-undest="${esc(d.name)}" aria-label="Remove ${esc(d.name)}">${icon("close", 12)}</button></li>`).join("");
   $("#folder-list").innerHTML = (s.uploadFolders ?? []).map((f) => `<li><code>${esc(f)}</code><button type="button" data-unfolder="${esc(f)}" aria-label="Remove ${esc(f)}">${icon("close", 12)}</button></li>`).join("");
   $("#blocked-list").innerHTML = (s.blockedSites ?? []).map((h) => `<li>${esc(h)}<button type="button" data-unblock="${esc(h)}" aria-label="Unblock ${esc(h)}">${icon("close", 12)}</button></li>`).join("");
   const link = (url, text) => `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(text)}</a>`;
@@ -1408,7 +1408,6 @@ $("#blocked-list").addEventListener("click", (e) => {
   saveSetting({ blockedSites: (state.settings.blockedSites ?? []).filter((h) => h !== b.dataset.unblock) });
 });
 // Secret hand-over destinations: { name, argv }, edited only here, by the user.
-const quoteArg = (a) => (/^[\w@%+=:,./~{}-]+$/.test(a) ? a : `'${a.replace(/'/g, "'\\''")}'`);
 function formError(id, msg) { const el = $(id); el.textContent = msg; el.hidden = !msg; }
 $("#dest-add").addEventListener("click", () => {
   const name = $("#dest-name").value.trim();
