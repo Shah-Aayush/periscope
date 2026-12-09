@@ -304,6 +304,29 @@ const TOOLS = [
     annotations: { readOnlyHint: true },
   },
   {
+    name: "browser_watch",
+    description: "Wait, for minutes if needed, until something changes: the URL, text or an element appearing or going away, a new tab, or the user clicking Done on a card (pass message). Use it instead of asking the user to type \"done\". Each call waits up to waitSec (default 45); if nothing changed it says \"Still waiting\" with a watch id: call again with {id} to keep waiting, nothing is missed in between. The watch ends after forMinutes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Keep waiting on this watch (from an earlier \"Still waiting\")." },
+        urlChange: { type: "boolean", description: "Wake when the tab's URL changes." },
+        urlIncludes: { type: "string", description: "Wake when the URL contains this." },
+        text: { type: "string", description: "Wake when this text is visible (case-insensitive)." },
+        textGone: { type: "string", description: "Wake when this text is no longer visible." },
+        selector: { type: "string", description: "Wake when a visible element matches this CSS selector." },
+        selectorGone: { type: "string", description: "Wake when no visible element matches it." },
+        newTab: { type: "boolean", description: "Wake when a new tab opens." },
+        message: { type: "string", description: "Show a card asking the user to do this; wake when they click Done." },
+        waitSec: { type: "number", description: "How long this call waits, 1 to 50. Default 45." },
+        forMinutes: { type: "number", description: "How long the watch lives, 1 to 240. Default 30." },
+        cancel: { type: "boolean", description: "With id: stop that watch." },
+        tabId,
+      },
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false },
+  },
+  {
     name: "browser_handoff",
     description: "Pause and ask the user to do something in the browser themselves (sign in, pass MFA or a CAPTCHA, choose a file, confirm a purchase). Shows a card on the page and waits until they click Continue. Returns their optional note. If the user turned off hand-off cards in Periscope settings, it returns an error at once and shows nothing; then ask the user in chat instead.",
     inputSchema: {
@@ -320,6 +343,7 @@ const TOOLS = [
 ];
 
 const TOOL_TIMEOUTS = {
+  browser_watch: 65000,
   browser_handoff: 610000,
   browser_wait_for: 45000,
   browser_navigate: 60000,

@@ -1059,6 +1059,7 @@ function describeAction(tool, args = {}, label = "") {
     case "browser_tabs": return args.action === "new" ? `Open ${args.url ?? "a new tab"}` : args.action === "close" ? `Close tab ${args.tabId}` : `Tabs: ${args.action ?? "list"}`;
     case "browser_handle_dialog": return `${args.accept === false ? "Dismiss" : "Accept"} the dialog`;
     case "browser_handoff": return "Ask you to take over";
+    case "browser_watch": return args.message ? "Wait for you" : "Watch for a change";
     case "browser_console": return "Check the console";
     case "browser_network": return "Check network requests";
     case "browser_network_request": return `Inspect request ${args.requestId}`;

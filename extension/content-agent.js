@@ -586,6 +586,27 @@
     });
   }
 
+  // One check for browser_watch: which of its page conditions hold right now.
+  // Text is matched case-insensitively against what is visible.
+  function watchCheck({ text, textGone, selector, selectorGone }) {
+    const out = {};
+    if (text || textGone) {
+      const body = (document.body?.innerText ?? "").toLowerCase();
+      if (text && body.includes(text.toLowerCase())) {
+        const hit = find({ query: text, limit: 1 }).matches[0];
+        out.text = hit ? hit.replace(/^- /, "").replace(/ at \(\d+, \d+\)$/, "") : true;
+      }
+      if (textGone && !body.includes(textGone.toLowerCase())) out.textGone = true;
+    }
+    const visible = (sel) => { try { return [...document.querySelectorAll(sel)].find(isVisible) ?? null; } catch { return null; } };
+    if (selector) { const el = visible(selector); if (el) out.selector = `${describe(el)} [ref=${refFor(el)}]`; }
+    if (selectorGone && !visible(selectorGone)) {
+      let valid = true; try { document.querySelector(selectorGone); } catch { valid = false; }
+      if (valid) out.selectorGone = true;
+    }
+    return out;
+  }
+
   // Used only when chrome.debugger is unavailable (for example blocked by
   // enterprise policy). Synthetic events are less faithful than CDP input.
   function domClick({ ref, selector, x, y, doubleClick = false }) {
@@ -914,7 +935,7 @@
       return { ok: true };
     }
 
-    function handoff({ message, who: name }) {
+    function handoff({ message, who: name, doneLabel = "Continue" }) {
       if (name) who = name;
       ensure();
       clearTimeout(idleTimer);
@@ -927,8 +948,9 @@
       card.setAttribute("aria-label", `${who} needs your help`);
       card.innerHTML = `<div class="eyebrow"></div><h2>Your turn</h2><p></p>
         <textarea></textarea>
-        <div class="row"><button type="button" class="secondary">Cancel</button><button type="button" class="primary">Continue</button></div>`;
+        <div class="row"><button type="button" class="secondary">Cancel</button><button type="button" class="primary"></button></div>`;
       card.querySelector("p").textContent = message;
+      card.querySelector(".primary").textContent = doneLabel === "Done" ? "Done" : "Continue";
       card.querySelector(".eyebrow").textContent = `${who} needs your help`;
       card.querySelector("textarea").placeholder = `Optional note for ${who}`;
       root.querySelector(".layer").appendChild(card);
@@ -944,6 +966,9 @@
       handoffAnswer = { status: "waiting" };
       const finish = (status) => {
         handoffAnswer = { status, note: card.querySelector("textarea").value.trim() };
+        // Tell the service worker at once, so a navigation right after the
+        // click (the page reacting to what the user did) cannot lose it.
+        try { chrome.runtime.sendMessage({ type: "SL_CARD", answer: handoffAnswer }); } catch {}
         card.classList.remove("on");
         setTimeout(() => card.remove(), 250);
         pill.classList.remove("on");
@@ -971,7 +996,7 @@
 
   globalThis.__periscope = {
     version: 1,
-    snapshot, find, getText, target, selectOption, prepareType, readValue, setChecked, fieldKind, waitFor, pageInfo, readiness,
+    snapshot, find, getText, target, selectOption, prepareType, readValue, setChecked, fieldKind, waitFor, pageInfo, readiness, watchCheck,
     domClick, domType, domScroll, domSubmit, audit, nextFrame,
     overlay,
   };

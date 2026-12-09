@@ -31,7 +31,7 @@ Everything Periscope does, with a one-line way to show it. Use it as a checklist
 | **Activity** | Every action taken, from the panel or an MCP client, with timings (in developer tools) | Open developer tools, then Activity, after an Act task |
 | **Notifications** | A desktop notification when a task finishes or needs you while you are in another window, and when an MCP client cannot see a minimized Chrome | Start an Act task, switch to another app, wait for the notification and click it |
 
-## From your AI agent (25 browser tools over MCP)
+## From your AI agent (26 browser tools over MCP)
 
 | Feature | What it does | Ask your agent |
 |---|---|---|
@@ -42,6 +42,7 @@ Everything Periscope does, with a one-line way to show it. Use it as a checklist
 | **Hand-off** | For sign-in, MFA or a CAPTCHA, the agent shows a "Your turn" card and waits for you | "Sign in to the portal; hand it to me when you need my password" |
 | **Reads wait for the page** | Navigating and reading (snapshot, text, find) wait until the page has settled: parsed, no DOM changes for half a second and none of its own requests still open, at most 5 s (8 s after navigating). An app that is still loading says so ("still loading after 5 s, 12 elements so far") instead of looking empty | "Open the playground's /spa/ page and list the tokens": the first read already has the table |
 | **Covered targets** | When a popup, tour or banner covers what the agent wants to click, the error names it (role, text, ref) and its close control. With `dismissOverlay` the agent closes it with that control (or Escape when there is none) and then clicks, and the result reports both steps. It never presses anything that accepts or allows, and leaves consent and permission prompts to you | On `/overlays/`: "Click Save" closes the tour popup first; on `/overlays/?case=cookies` it stops and asks |
+| **Watch and wake** | The agent waits, for minutes, until something changes: the URL, text or an element appearing or going away, a new tab, or you clicking **Done** on a card it shows. Each call waits about 45 s and says "still waiting" with a watch id; the agent calls again with the id, and nothing that happens in between is missed. No more typing "done" in chat | "Ask me to verify my email on the playground, and carry on when I click Done" |
 | **Tab groups** | Each IDE workspace gets its own tab group, named after the project. Drag a tab in to share it; optionally the agent may use only its group's tabs | Settings: "Let your AI agent use only its own group's tabs" |
 
 ## Safety and control

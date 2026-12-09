@@ -390,6 +390,41 @@ try {
     expect(!r.isError && textOf(r).includes("Continue"), textOf(r));
   });
 
+  await check("browser_watch: a slice with no change says still waiting; re-armed, it reports the URL change", async () => {
+    const first = textOf(await mcp.callTool({ name: "browser_watch", arguments: { urlChange: true, waitSec: 2 } }));
+    const id = first.match(/\{"id":"(w\d+)"\}/)?.[1];
+    expect(/^Still waiting for the URL to change/.test(first) && id, first);
+    // The user moves on by themselves, between two calls.
+    const page = await attachPage(chrome, "/playground/");
+    await page.send("Runtime.evaluate", { expression: "history.pushState({}, '', '/playground/?step=verified')" });
+    page.close();
+    const r = await mcp.callTool({ name: "browser_watch", arguments: { id, waitSec: 5 } });
+    expect(!r.isError && /^Changed after .*: the URL changed to http:\/\/127\.0\.0\.1:8765\/playground\/\?step=verified/.test(textOf(r)), textOf(r));
+  });
+
+  await check("browser_watch with a message wakes when the user clicks Done", async () => {
+    const first = textOf(await mcp.callTool({ name: "browser_watch", arguments: { message: "Verify your email, then click Done.", waitSec: 2 } }));
+    const id = first.match(/\{"id":"(w\d+)"\}/)?.[1];
+    expect(id, first);
+    const page = await attachPage(chrome, "/playground/");
+    const done = await findOverlayButton(page, "Done");
+    expect(done, "no Done button on the card");
+    for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x: done.x, y: done.y, button: "left", clickCount: 1 });
+    page.close();
+    const r = await mcp.callTool({ name: "browser_watch", arguments: { id, waitSec: 5 } });
+    expect(!r.isError && /the user clicked Done/.test(textOf(r)), textOf(r));
+  });
+
+  await check("browser_watch reports text that appears", async () => {
+    const waiting = mcp.callTool({ name: "browser_watch", arguments: { text: "Payment received", waitSec: 20 } });
+    await sleep(1500);
+    const page = await attachPage(chrome, "/playground/");
+    await page.send("Runtime.evaluate", { expression: "document.body.insertAdjacentHTML('beforeend', '<p>Payment received</p>')" });
+    page.close();
+    const r = await waiting;
+    expect(!r.isError && /"Payment received" appeared/.test(textOf(r)), textOf(r));
+  });
+
   await check("browser_handoff turned off returns at once and shows no card", async () => {
     const sw = (await (await fetch(`http://127.0.0.1:${chrome.port}/json/list`)).json()).find((t) => t.type === "service_worker" && t.url.includes(EXT_ID));
     const { cdpConnect } = await import("./lib.mjs");

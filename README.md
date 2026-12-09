@@ -166,6 +166,7 @@ MCP clients see these as the `periscope` server. Element refs like `e12` come fr
 | `browser_resize` | Emulate mobile, tablet or custom viewport sizes |
 | `browser_handle_dialog` | Accept or dismiss `alert`, `confirm` and `prompt` dialogs |
 | `browser_highlight` | Point at an element to show the user where something is |
+| `browser_watch` | Wait, for minutes, until the URL changes, text or an element appears or goes away, a tab opens, or the user clicks Done on a card; in short calls the agent repeats with a watch id |
 | `browser_handoff` | Ask the user to do something (sign in, MFA) and wait for them. Can be turned off in Settings |
 
 ---

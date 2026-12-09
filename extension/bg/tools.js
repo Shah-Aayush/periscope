@@ -14,6 +14,7 @@ import * as cdp from "./cdp.js";
 import * as tasks from "./tasks.js";
 import * as capture from "./capture.js";
 import { waitForReady, countPending, readinessNote } from "./ready.js";
+import { createWatcher, SLICE_DEFAULT_S, SLICE_MAX_S } from "./watch.js";
 
 const Sec = globalThis.PeriscopeSecurity;
 
@@ -352,7 +353,6 @@ async function targetOf(tabId, args, verb, { allowCovered = false } = {}) {
   return t;
 }
 
-async function afterAction(tabId, beforeUrl) {
 /** What covers a target, whether it can be closed, and what to do next. */
 function coveredMessage(t, canDismiss) {
   const c = t.cover;
@@ -396,6 +396,7 @@ async function dismissCover(tab, args, t) {
   throw new ToolError(`${how}, but ${now.label} is still covered by ${now.coveredBy}. Take a snapshot to see what is in the way.`);
 }
 
+async function afterAction(tabId, beforeUrl) {
   await sleep(250);
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (!tab) return "The tab closed.";
@@ -405,6 +406,44 @@ async function dismissCover(tab, args, t) {
   return "";
 }
 
+// ── Watches (browser_watch) ──────────────────────────────────────────────────
+
+const watcher = createWatcher({
+  now: () => Date.now(),
+  sleep,
+  getTab: (id) => chrome.tabs.get(id).catch(() => null),
+  newestTabId: async () => Math.max(0, ...(await chrome.tabs.query({})).map((t) => t.id)),
+  newTabs: async (w) => (await chrome.tabs.query({})).filter((t) => t.id > w.baseline.maxTabId && (t.windowId === w.baseline.windowId || t.openerTabId === w.tabId)),
+  checkPage: (tabId, conds) => runInPage(tabId, "watchCheck", conds, { timeoutMs: 3000 }),
+  card: {
+    show: async (tabId, message) => {
+      const tab = await chrome.tabs.get(tabId);
+      // The user has to see this, so bring the tab forward whatever the setting (as browser_handoff does).
+      await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+      await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+      await runInPage(tabId, "overlay.handoff", { message, who: (await getBrand()).assistant, doneLabel: "Done" }, { timeoutMs: 5000 });
+      notifyActivity({ kind: "handoff", message, tabId });
+    },
+    state: (tabId) => runInPage(tabId, "overlay.handoffState", {}, { timeoutMs: 3000 }),
+    close: (tabId) => runInPage(tabId, "overlay.handoffClose", {}, { timeoutMs: 2000 }),
+  },
+  save: (list) => chrome.storage.session.set({ slWatches: list }).catch(() => {}),
+  onChange: (w) => {
+    // A card waiting for the user marks the task as waiting (its tab group shows it).
+    if (!w.owner || !w.conds.message) return;
+    tasks.update(w.owner, { status: w.hit || w.ended ? "running" : "waiting" }).catch(() => {});
+  },
+});
+chrome.storage.session.get("slWatches").then((r) => watcher.restore(r.slWatches)).catch(() => {});
+chrome.tabs.onUpdated.addListener((tabId, info) => { if (info.url) watcher.sawUrl(tabId, info.url); });
+
+/** The user answered a card on a page (from content-agent.js via background.js). */
+export function cardAnswered(tabId, answer) {
+  if (answer && (answer.status === "continue" || answer.status === "cancelled")) {
+    watcher.cardAnswered(tabId, { status: answer.status, note: String(answer.note ?? "").slice(0, 1000) });
+  }
+}
+
 // ── Access control ───────────────────────────────────────────────────────────
 
 const READ_ONLY = new Set([
@@ -412,13 +451,18 @@ const READ_ONLY = new Set([
   "browser_network", "browser_network_request", "browser_wait_for", "browser_highlight", "browser_audit",
 ]);
 
+/** Whether this call only reads: the read-only tools, listing tabs, and watching without a card. */
+function readsOnly(name, args) {
+  return READ_ONLY.has(name) || (name === "browser_tabs" && (args.action ?? "list") === "list") || (name === "browser_watch" && !args.message);
+}
+
 async function checkAccess(name, args, source) {
   if (name === "browser_status") return;
   if (paused) throw new ToolError("The user paused Periscope. Ask them to click Resume on the page banner or in the Periscope panel, then try again.");
   const settings = await getSettings();
   if (source === "ide") {
     if (settings.ideAccess === "off") throw new ToolError("Agent access is turned off in Periscope settings. Ask the user to enable it.");
-    const readOnly = READ_ONLY.has(name) || (name === "browser_tabs" && (args.action ?? "list") === "list");
+    const readOnly = readsOnly(name, args);
     if (settings.ideAccess === "read" && !readOnly) throw new ToolError(`Periscope is set to read-only for agents, so ${name} is not allowed. Ask the user to allow full access in Periscope settings.`);
   }
   return settings;
@@ -979,6 +1023,27 @@ const tools = {
     return text(`Pointed at ${t.label}.`);
   },
 
+  async browser_watch(args, settings, _source, ctx = {}) {
+    const sliceMs = clampNum(args.waitSec, 1, SLICE_MAX_S, SLICE_DEFAULT_S) * 1000;
+    let w;
+    if (args.id) {
+      w = watcher.find(args.id, ctx.owner ?? null);
+      if (!w) throw new ToolError(`There is no watch ${args.id} (it already reported a change, ended, or belongs to another task). Arm a new one with what to wait for.`);
+      if (args.cancel) { await watcher.cancel(w); return text(`Stopped watch ${w.id}.`); }
+      // Each call marks an IDE task as running; while the card waits it is waiting on the user.
+      if (w.conds.message && ctx.owner) await tasks.update(ctx.owner, { status: "waiting" }).catch(() => {});
+    } else {
+      if (args.message && settings.allowHandoff === false) throw new ToolError("Hand-off cards are turned off in Periscope settings, so no card was shown. Watch without a message, or ask the user in chat.");
+      const tab = await resolveTab(args);
+      if (args.message || args.text || args.textGone || args.selector || args.selectorGone) assertScriptable(tab);
+      try { w = await watcher.arm(args, ctx.owner ?? null, tab); }
+      catch (err) { throw new ToolError(err.message); }
+    }
+    const r = await watcher.wait(w, sliceMs);
+    if (r.status === "expired") throw new ToolError(r.text);
+    return text(r.text);
+  },
+
   async browser_handoff(args, settings) {
     // Checked first: when off, nothing is shown and no tab is brought forward.
     if (settings.allowHandoff === false) throw new ToolError("Hand-off cards are turned off in Periscope settings, so nothing was shown. Ask the user in chat instead and wait for their reply.");
@@ -1139,7 +1204,7 @@ async function checkOwner(tab, name, args, owner, source, settings) {
     const mine = owner ? new Set((await tasks.tabsOf(owner)).map((t) => t.id)) : new Set();
     if (!mine.has(tab.id)) throw new ToolError(notInGroup(tab));
   }
-  const readOnly = READ_ONLY.has(name) || (name === "browser_tabs" && args.action === "select");
+  const readOnly = (name !== "browser_tabs" && readsOnly(name, args)) || (name === "browser_tabs" && args.action === "select");
   if (readOnly) return;
   const holder = await tasks.ownerOf(tab.id);
   if (!holder || holder === owner) return;

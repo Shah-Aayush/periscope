@@ -193,6 +193,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     for (const e of msg.entries ?? []) capture.addConsole(sender.tab.id, e);
     return false;
   }
+  if (msg.type === "SL_CARD" && sender.tab && sender.frameId === 0) {
+    tools.cardAnswered(sender.tab.id, msg.answer);
+    return false;
+  }
   if (msg.type === "SL_PAUSE" || msg.type === "SL_RESUME") {
     const p = msg.type === "SL_PAUSE";
     tools.setPaused(p).then(() => broadcast({ type: "paused", paused: p }));
