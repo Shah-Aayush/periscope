@@ -227,6 +227,42 @@ try {
     await swEval("periscope.tools.saveSettings({ secretDestinations: [] })");
   }
 
+  console.log("\nFile upload");
+  const kyc = fs.mkdtempSync(path.join(os.tmpdir(), "periscope-e2e-kyc-"));
+  fs.writeFileSync(path.join(kyc, "passport.pdf"), "%PDF-1.7 made-up passport scan");
+  fs.writeFileSync(path.join(outDir, "private.pdf"), "%PDF-1.7 not allowed");
+  await check("with no folder allowed, upload is off", async () => {
+    await mcp.callTool({ name: "browser_navigate", arguments: { url: `${BASE}/vendor-console/` } });
+    const r = await mcp.callTool({ name: "browser_upload_file", arguments: { selector: "#choose", path: path.join(kyc, "passport.pdf") } });
+    expect(r.isError && /File upload is off/.test(textOf(r)), textOf(r));
+  });
+  await swEval(`periscope.tools.saveSettings({ uploadFolders: [${JSON.stringify(kyc)}] })`);
+  try {
+    await check("a file outside the allowed folders is refused before anything is shown", async () => {
+      const r = await mcp.callTool({ name: "browser_upload_file", arguments: { selector: "#choose", path: path.join(outDir, "private.pdf") } });
+      expect(r.isError && /not inside a folder the user allowed/.test(textOf(r)), textOf(r));
+    });
+    await check("the user approves a file; it lands on the hidden input behind the Choose file button", async () => {
+      const choose = await findRef("Choose file", /button "Choose file".*\[ref=(e\d+)\]/);
+      const call = mcp.callTool({ name: "browser_upload_file", arguments: { ref: choose, path: path.join(kyc, "passport.pdf") } });
+      await answerApproval("approve", { expectText: ["passport.pdf", "30 bytes", "http://127.0.0.1:8765", "Upload ID document"] });
+      const r = await call;
+      expect(!r.isError && /^Put passport\.pdf \(30 bytes\) on button "Choose file"/.test(textOf(r)), textOf(r));
+      const page = await pageText();
+      expect(page.includes("Chosen: passport.pdf, 30 bytes, application/pdf, starts with %PDF-1.7"), page.slice(0, 600));
+    });
+    await check("a denied upload puts nothing on the page", async () => {
+      await mcp.callTool({ name: "browser_navigate", arguments: { url: `${BASE}/vendor-console/` } });
+      const call = mcp.callTool({ name: "browser_upload_file", arguments: { selector: "#doc", path: path.join(kyc, "passport.pdf") } });
+      await answerApproval("deny");
+      const r = await call;
+      expect(r.isError && /denied/.test(textOf(r)) && (await pageText()).includes("No file chosen"), textOf(r));
+    });
+  } finally {
+    await swEval("periscope.tools.saveSettings({ uploadFolders: [] })");
+  }
+
+  console.log("\nNavigation and reading");
   console.log("\nNavigation and reading");
   console.log("\nNavigation and reading");
   await check("browser_navigate loads the playground", async () => {

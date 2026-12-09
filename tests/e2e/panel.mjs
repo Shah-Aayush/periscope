@@ -491,6 +491,43 @@ try {
     }
   });
 
+  if (!REAL) await check("Settings: secret hand-over and upload folders start empty, validate input and are saved", async () => {
+    const saved = `(await chrome.storage.local.get("periscopeSettings")).periscopeSettings ?? {}`;
+    const fill = (id, v) => pv(`const f = document.querySelector(${JSON.stringify(id)}); f.value = ${JSON.stringify(v)}; f.dispatchEvent(new Event("input", { bubbles: true }))`);
+    try {
+      await pv(`document.querySelector("#open-settings").click()`);
+      await sleep(300);
+      expect(await pv(`return document.querySelector("#dest-list").children.length === 0 && document.querySelector("#folder-list").children.length === 0`), "not empty by default");
+      // A command line is split into arguments; quotes are kept together and nothing is expanded.
+      await fill("#dest-name", "github");
+      await fill("#dest-cmd", `gh secret set {name} --repo "acme/api"`);
+      await pv(`document.querySelector("#dest-add").click()`);
+      await waitFor(`await (async () => { const d = (${saved}).secretDestinations; return d?.length === 1 && d[0].name === "github" && JSON.stringify(d[0].argv) === ${JSON.stringify(JSON.stringify(["gh", "secret", "set", "{name}", "--repo", "acme/api"]))}; })()`, 3000);
+      await fill("#dest-name", "bad");
+      await fill("#dest-cmd", "{name} --x");
+      await pv(`document.querySelector("#dest-add").click()`);
+      expect(await pv(`return !document.querySelector("#dest-error").hidden`), "an invalid command was accepted");
+      await fill("#folder-input", "~");
+      await pv(`document.querySelector("#folder-add").click()`);
+      expect(await pv(`return !document.querySelector("#folder-error").hidden && document.querySelector("#folder-error").textContent.includes("whole home")`), "the home folder was accepted");
+      await fill("#folder-input", "~/Documents/KYC/");
+      await pv(`document.querySelector("#folder-add").click()`);
+      await waitFor(`JSON.stringify((${saved}).uploadFolders) === '["~/Documents/KYC"]'`, 3000);
+      await waitFor(`document.querySelector("#folder-list").innerText.includes("~/Documents/KYC") && document.querySelector("#dest-list").innerText.includes("gh secret set {name} --repo acme/api")`, 3000);
+      await pv(`document.querySelector("#secret-group").scrollIntoView()`);
+      await sleep(200);
+      await shot("settings-handover");
+      await panel.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+      await sleep(200);
+      await shot("settings-handover-dark");
+      await panel.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
+      await pv(`document.querySelector("[data-undest='github']").click(); document.querySelector("[data-unfolder]").click()`);
+      await waitFor(`(${saved}).secretDestinations?.length === 0`, 3000);
+    } finally {
+      await pv(`await chrome.storage.local.set({ periscopeSettings: { ...(${saved}), secretDestinations: [], uploadFolders: [] } }); document.querySelector("#close-settings").click()`);
+    }
+  });
+
   await check("Settings drawer shows connection and access", async () => {
     await pv(`document.querySelector("#open-settings").click()`);
     await sleep(300);

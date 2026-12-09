@@ -75,3 +75,26 @@ export function parseCommandLine(line) {
   if (inWord) out.push(cur);
   return out;
 }
+
+/**
+ * Whether a file input's accept attribute allows this file (".pdf,image/*").
+ * Only used to warn the user on the approval: pages check this themselves.
+ */
+export function acceptAllows(accept, name, mime) {
+  const parts = String(accept ?? "").split(",").map((p) => p.trim().toLowerCase()).filter(Boolean);
+  if (!parts.length) return true;
+  const n = String(name ?? "").toLowerCase();
+  const m = String(mime ?? "").toLowerCase();
+  return parts.some((p) => (p.startsWith(".") ? n.endsWith(p) : p.endsWith("/*") ? m.startsWith(p.slice(0, -1)) : m === p));
+}
+
+/** An upload folder as the user typed it: absolute, or starting with ~/. */
+export function validFolder(f) {
+  return typeof f === "string" && f.length <= 1000 && (f === "~" || f.startsWith("~/") || f.startsWith("/") || /^[A-Za-z]:[\\/]/.test(f)) && !f.includes("\0");
+}
+
+export function humanSize(n) {
+  if (n < 1024) return `${n} bytes`;
+  if (n < 1048576) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;
+  return `${(n / 1048576).toFixed(1)} MB`;
+}

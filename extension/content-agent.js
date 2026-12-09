@@ -649,6 +649,59 @@
     return { ok: true, value: v };
   }
 
+  // ── File upload ────────────────────────────────────────────────────────────
+  // The agent may name the visible "Choose file" button or drop zone rather
+  // than the (usually hidden) <input type=file>; find the one input it means.
+
+  function fileInputFor(el) {
+    const isFile = (n) => n?.tagName === "INPUT" && n.type === "file";
+    if (isFile(el)) return el;
+    if (el.tagName === "LABEL" && isFile(el.control)) return el.control;
+    const within = [...el.querySelectorAll("input[type=file]")];
+    if (within.length === 1) return within[0];
+    if (within.length > 1) return { many: within.length };
+    let n = el.parentElement;
+    for (let i = 0; i < 4 && n && n !== document.body; i++, n = n.parentElement) {
+      const near = [...n.querySelectorAll("input[type=file]")];
+      if (near.length === 1) return near[0];
+      if (near.length > 1) return { many: near.length };
+    }
+    return null;
+  }
+
+  function fileTarget({ ref, selector }) {
+    const { el, error } = resolve({ ref, selector });
+    if (error) return { ok: false, error };
+    const input = fileInputFor(el);
+    if (!input) return { ok: false, error: `There is no file input at or near ${describe(el)}. Use browser_find with "input[type=file]" to find it.` };
+    if (input.many) return { ok: false, error: `${describe(el)} has ${input.many} file inputs near it. Pass the ref of the one you mean (browser_find "input[type=file]").` };
+    if (input.disabled) return { ok: false, error: `The file input for ${describe(el)} is disabled.` };
+    const shown = isVisible(el) ? el : input;
+    const r = shown.getBoundingClientRect();
+    const off = frameOffset(shown);
+    return {
+      ok: true, label: el === input ? describe(input) : `${describe(el)} (file input ${describe(input)})`,
+      inputRef: refFor(input), path: cssPath(input), accept: input.accept || "", multiple: input.multiple,
+      rect: { x: Math.round(off.x + r.left), y: Math.round(off.y + r.top), width: Math.round(r.width), height: Math.round(r.height) },
+    };
+  }
+
+  function setFile({ ref, path, name, mime, lastModified, b64 }) {
+    let { el } = resolve({ ref });
+    if (!el && path) { try { el = document.querySelector(path); } catch {} }
+    if (!el || el.tagName !== "INPUT" || el.type !== "file") return { ok: false, error: "The file input is no longer on the page (it changed or navigated). Find it again and retry." };
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const dt = new DataTransfer();
+    dt.items.add(new File([bytes], name, { type: mime, lastModified }));
+    el.files = dt.files;
+    // What a browser fires after the user picks a file.
+    el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    return { ok: true, count: el.files.length };
+  }
+
   // One check for browser_watch: which of its page conditions hold right now.
   // Text is matched case-insensitively against what is visible.
   function watchCheck({ text, textGone, selector, selectorGone }) {
@@ -1059,7 +1112,7 @@
 
   globalThis.__periscope = {
     version: 1,
-    snapshot, find, getText, target, selectOption, prepareType, readValue, setChecked, fieldKind, waitFor, pageInfo, readiness, watchCheck, secretTarget, readSecret,
+    snapshot, find, getText, target, selectOption, prepareType, readValue, setChecked, fieldKind, waitFor, pageInfo, readiness, watchCheck, secretTarget, readSecret, fileTarget, setFile,
     domClick, domType, domScroll, domSubmit, audit, nextFrame,
     overlay,
   };

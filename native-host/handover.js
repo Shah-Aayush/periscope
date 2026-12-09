@@ -95,10 +95,15 @@ const MIME = {
   ".mp3": "audio/mpeg", ".wav": "audio/wav", ".mp4": "video/mp4",
 };
 
-/** realpath of an allowed folder, or null if it does not exist. */
+/**
+ * realpath of an allowed folder, or null if it does not exist. The whole disk
+ * and the whole home folder are never allowed, whatever the settings say
+ * (Settings refuses them too).
+ */
 function realRoot(root) {
   try {
     const r = fs.realpathSync(expandHome(String(root)));
+    if (r === path.parse(r).root || r === fs.realpathSync(os.homedir())) return null;
     return fs.statSync(r).isDirectory() ? r : null;
   } catch { return null; }
 }

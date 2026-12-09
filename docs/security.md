@@ -62,3 +62,25 @@ A command that writes its input to a file the agent can read (`cat > ~/project/.
 - A malicious page can put any value it likes in front of the user; the approval names the site so the user can tell. Handing a value from a site you do not trust is not something this feature makes safe.
 - A compromised browser or extension. Settings live in Chrome's extension storage.
 - Values held in memory: the service worker keeps handed-over values in memory (not on disk) to redact them; they are gone when Chrome restarts the service worker.
+
+## File upload (`browser_upload_file`)
+
+The use case: a KYC form wants a passport scan, and the file is in a folder on the user's computer.
+
+1. The agent names the page's file input (or its Choose file button or drop zone; Periscope finds the one file input it belongs to) and a path.
+2. The helper checks the path before anything is shown: after resolving every symbolic link, it must be a regular file inside one of the folders the user allowed, no part of its path below that folder may be hidden (start with a dot), and it must be at most 25 MB. It records which file this is (device, inode, size, modification time).
+3. The user approves, in the approval window: the file name, its size, its full path, the site's origin, the page title and the field. The field is outlined on the page. If the field's `accept` list does not include the file's type, the window says so.
+4. The helper checks the path again and reads the file only if it is still the same file, then the content script puts it on the input as if the user had chosen it (`DataTransfer`, then `input` and `change` events). The page's own Upload or Submit button is left to the agent.
+
+Chrome's own way to set a file from outside (`DOM.setFileInputFiles` in the DevTools protocol) needs "Allow access to file URLs" for an extension using `chrome.debugger`, which would also let it read `file://` pages, so Periscope reads the file in the helper instead.
+
+| Threat | Defence | Test |
+|---|---|---|
+| A path outside the allowed folders, directly or with `..` | Checked on the fully resolved path | `tests/unit/upload.test.mjs` "paths outside the allowed folders are refused" |
+| A symbolic link inside an allowed folder that points out of it (to `~/.ssh/id_rsa`) | Links are resolved before the check | unit "a symlink ... that leads out of it is refused" |
+| The file is swapped (for a link, or other content) after the user approved it | The read checks the file's identity again, on the open file | unit "a file swapped or changed after the user approved it" |
+| Dotfiles in an allowed folder (`.env`, `.git/config`) | Never uploaded | unit "hidden files and hidden folders" |
+| The user allows the whole disk or home folder by mistake | Settings refuses them, and the helper ignores them | unit "no folders, missing folders, the whole disk or home folder" |
+| The page or the agent approves the upload | The approval window (above) | e2e "the user approves a file" and "a denied upload" |
+
+What it does not protect against: an agent with a shell can copy any file into an allowed folder first. The approval window shows the name, size and full path so the user can tell; allow folders that hold only what you mean to upload.

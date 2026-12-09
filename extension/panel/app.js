@@ -13,7 +13,7 @@ import { runAgent, ACTING } from "./agent.js";
 import { FOLLOW_UP_RULE, formatConversation, conversationSection } from "./conversation.js";
 import * as memory from "./memory.js";
 import * as history from "./history.js";
-import { parseCommandLine, validDestination, DEST_NAME_RE } from "../bg/handover.js";
+import { parseCommandLine, validDestination, DEST_NAME_RE, validFolder } from "../bg/handover.js";
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -1061,6 +1061,7 @@ function describeAction(tool, args = {}, label = "") {
     case "browser_handle_dialog": return `${args.accept === false ? "Dismiss" : "Accept"} the dialog`;
     case "browser_handoff": return "Ask you to take over";
     case "browser_send_secret": return `Send a value to ${args.destination ?? "a command"}`;
+    case "browser_upload_file": return `Upload ${String(args.path ?? "a file").split(/[\\/]/).pop()}`;
     case "browser_watch": return args.message ? "Wait for you" : "Watch for a change";
     case "browser_console": return "Check the console";
     case "browser_network": return "Check network requests";
@@ -1347,6 +1348,7 @@ function renderSettings() {
   renderMemory();
   renderHistory();
   $("#dest-list").innerHTML = (s.secretDestinations ?? []).map((d) => `<li><span><strong>${esc(d.name)}</strong><br><code>${esc(d.argv.map(quoteArg).join(" "))}</code></span><button type="button" data-undest="${esc(d.name)}" aria-label="Remove ${esc(d.name)}">${icon("close", 12)}</button></li>`).join("");
+  $("#folder-list").innerHTML = (s.uploadFolders ?? []).map((f) => `<li><code>${esc(f)}</code><button type="button" data-unfolder="${esc(f)}" aria-label="Remove ${esc(f)}">${icon("close", 12)}</button></li>`).join("");
   $("#blocked-list").innerHTML = (s.blockedSites ?? []).map((h) => `<li>${esc(h)}<button type="button" data-unblock="${esc(h)}" aria-label="Unblock ${esc(h)}">${icon("close", 12)}</button></li>`).join("");
   const link = (url, text) => `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(text)}</a>`;
   const c = state.credit;
@@ -1423,6 +1425,19 @@ $("#dest-cmd").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#d
 $("#dest-list").addEventListener("click", (e) => {
   const b = e.target.closest("[data-undest]"); if (!b) return;
   saveSetting({ secretDestinations: (state.settings.secretDestinations ?? []).filter((d) => d.name !== b.dataset.undest) });
+});
+// Upload folders, edited only here, by the user.
+$("#folder-add").addEventListener("click", () => {
+  const f = $("#folder-input").value.trim().replace(/[\\/]+$/, "") || $("#folder-input").value.trim();
+  if (!validFolder(f)) return formError("#folder-error", "Enter a full folder path, such as ~/Documents/KYC or /Users/you/Uploads.");
+  if (f === "~" || f === "/" || /^[A-Za-z]:\\?$/.test(f)) return formError("#folder-error", "Pick a specific folder, not your whole home folder or disk.");
+  saveSetting({ uploadFolders: [...new Set([...(state.settings.uploadFolders ?? []), f])] });
+  $("#folder-input").value = ""; formError("#folder-error", "");
+});
+$("#folder-input").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#folder-add").click(); });
+$("#folder-list").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-unfolder]"); if (!b) return;
+  saveSetting({ uploadFolders: (state.settings.uploadFolders ?? []).filter((f) => f !== b.dataset.unfolder) });
 });
 $("#reconnect").addEventListener("click", () => { state.chat.checked = false; send({ type: "reconnect" }); });
 $("#check-chat").addEventListener("click", () => { state.chat.checked = false; renderSettings(); send({ type: "check_chat" }); });

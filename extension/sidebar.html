@@ -216,6 +216,19 @@
         <p class="helper form-error" id="dest-error" role="alert" hidden></p>
       </section>
 
+      <section class="group" id="upload-group">
+        <h3>Upload folders</h3>
+        <p class="helper" data-t="Folders {agent} may upload files from, such as documents for a KYC form. You approve each file before it goes on the page. With none here, uploads are off.">Folders agents may upload files from, such as documents for a KYC form. You approve each file before it goes on the page. With none here, uploads are off.</p>
+        <ul class="chips memory" id="folder-list"></ul>
+        <div class="inline-form">
+          <label class="sr-only" for="folder-input">Folder</label>
+          <input id="folder-input" type="text" placeholder="~/Documents/KYC" spellcheck="false">
+          <button type="button" class="btn-secondary sm" id="folder-add">Add</button>
+        </div>
+        <p class="helper">Hidden files, and links that lead out of these folders, are never uploaded.</p>
+        <p class="helper form-error" id="folder-error" role="alert" hidden></p>
+      </section>
+
       <section class="group">
         <h3>Memory</h3>
         <p class="helper">Stored only in this browser. Sent to the chat CLI with your questions so it can use them.</p>

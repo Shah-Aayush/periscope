@@ -343,6 +343,20 @@ const TOOLS = [
     annotations: { readOnlyHint: false, destructiveHint: true },
   },
   {
+    name: "browser_upload_file",
+    description: "Put a local file (a KYC document, say) on the page's file input, after the user approves it. The file must be inside a folder the user allowed in Periscope settings; off until they add one. Pass the ref of the file input or of its Choose file button.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...target,
+        path: { type: "string", description: "Full path of the file (or ~/...)." },
+        tabId,
+      },
+      required: ["path"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true },
+  },
+  {
     name: "browser_handoff",
     description: "Pause and ask the user to do something in the browser themselves (sign in, pass MFA or a CAPTCHA, choose a file, confirm a purchase). Shows a card on the page and waits until they click Continue. Returns their optional note. If the user turned off hand-off cards in Periscope settings, it returns an error at once and shows nothing; then ask the user in chat instead.",
     inputSchema: {
@@ -359,7 +373,8 @@ const TOOLS = [
 ];
 
 const TOOL_TIMEOUTS = {
-  browser_send_secret: 200000, // the user's approval (up to 2 min) and the command (up to 30 s)
+  browser_upload_file: 120000, // the user's approval (up to 40 s) and reading up to 25 MB
+  browser_send_secret: 90000, // the user's approval (up to 40 s) and the command (up to 12 s)
   browser_watch: 65000,
   browser_handoff: 610000,
   browser_wait_for: 45000,

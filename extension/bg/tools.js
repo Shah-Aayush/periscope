@@ -16,7 +16,7 @@ import * as capture from "./capture.js";
 import { waitForReady, countPending, readinessNote } from "./ready.js";
 import { createWatcher, SLICE_DEFAULT_S, SLICE_MAX_S } from "./watch.js";
 import * as approvals from "./approvals.js";
-import { findDestination, secretNameError, buildArgv, isMasked } from "./handover.js";
+import { findDestination, secretNameError, buildArgv, isMasked, acceptAllows, humanSize } from "./handover.js";
 
 const Sec = globalThis.PeriscopeSecurity;
 
@@ -1156,6 +1156,61 @@ const tools = {
     if (!result) throw new ToolError(`Periscope's helper did not answer, so the value may not have been delivered. Run \`node scripts/setup.mjs --doctor\`.${stillShown}`);
     if (!result.ok) throw new ToolError(`Not delivered: ${result.reason}${stillShown}`);
     return text(`Delivered, ${chars} characters, to "${dest.name}".${stillShown}`);
+  },
+
+  async browser_upload_file(args, settings) {
+    // Off until the user allows a folder; checked before anything else happens.
+    const roots = Array.isArray(settings.uploadFolders) ? settings.uploadFolders : [];
+    if (!roots.length) throw new ToolError("File upload is off: the user has not allowed any folder. Ask them to add one in Periscope Settings, under Upload folders, if they want this.");
+    if (typeof args.path !== "string" || !args.path.trim()) throw new ToolError("Pass path: the full path of the file, inside a folder the user allowed.");
+    if (!args.ref && !args.selector) throw new ToolError("Pass the ref of the file input, or of its Choose file button or drop zone.");
+    const tab = await resolveTab(args);
+    assertScriptable(tab);
+    const target = await runInPage(tab.id, "fileTarget", { ref: args.ref, selector: args.selector });
+    if (!target?.ok) throw new ToolError(target?.error ?? "Could not find the file input.");
+    // The helper checks the path: a regular file inside an allowed folder once
+    // links are resolved, not hidden, not too large.
+    const file = await host.request({ type: "file_check", path: args.path, roots });
+    if (!file) throw new ToolError("Periscope's helper did not answer. Run `node scripts/setup.mjs --doctor`.");
+    if (!file.ok) throw new ToolError(file.reason);
+
+    await ensureVisible(tab);
+    await runInPage(tab.id, "overlay.highlight", { rect: target.rect, text: "Upload here", durationMs: 30000 }).catch(() => {});
+    const origin = (() => { try { return new URL(tab.url).origin; } catch { return tab.url; } })();
+    const fits = acceptAllows(target.accept, file.name, file.mime);
+    const { assistant } = await getBrand();
+    const answer = await approvals.ask({
+      eyebrow: `${assistant}: file upload`,
+      title: `Upload ${file.name} to this page?`,
+      rows: [
+        ["File", file.name, true],
+        ["Size", humanSize(file.size), true],
+        ["From", file.realPath],
+        ["To site", origin],
+        ["Page", tab.title || "(untitled)", true],
+        ["Field", target.label, true],
+      ],
+      note: fits ? "The file is put on the page's file input, as if you had chosen it. The page then has it; it may still need its own Upload or Submit button."
+        : `The field asks for ${target.accept}, and this file may not be accepted. The file is put on the page's file input, as if you had chosen it.`,
+      warn: !fits,
+      approveLabel: "Upload",
+    }, { near: tab.windowId });
+    await runInPage(tab.id, "overlay.done", {}).catch(() => {});
+    if (!answer.approved) {
+      throw new ToolError(answer.reason === "timeout" ? "The user did not answer the approval in time, so nothing was uploaded."
+        : answer.reason === "busy" ? "Other approvals are still waiting for the user. Try again when they have answered."
+        : "The user denied the upload.");
+    }
+
+    // Read it now, checking it is still the file the user approved.
+    const chunks = [];
+    const read = await host.request({ type: "file_read", path: args.path, roots, fileId: file.id }, { onData: (d) => chunks.push(d), timeoutMs: 120000 });
+    if (!read) throw new ToolError("Periscope's helper did not answer while reading the file. Run `node scripts/setup.mjs --doctor`.");
+    if (!read.ok) throw new ToolError(read.reason);
+    const r = await runInPage(tab.id, "setFile", { ref: target.inputRef, path: target.path, name: read.name, mime: read.mime, lastModified: read.lastModified, b64: chunks.join("") }, { timeoutMs: 60000 });
+    if (!r?.ok) throw new ToolError(r?.error ?? "Could not put the file on the page.");
+    const after = await afterAction(tab.id, tab.url);
+    return text(`Put ${read.name} (${humanSize(read.size)}) on ${target.label}. If the page has its own Upload or Submit button, it still needs a click.${after ? ` ${after}` : ""}`);
   },
 
   async browser_handoff(args, settings) {
