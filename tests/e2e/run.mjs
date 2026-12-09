@@ -83,6 +83,45 @@ try {
     expect(Date.now() - started < 15000, `took ${Date.now() - started}ms`);
   });
 
+  // ── Approvals: the service worker and the approval window, driven from outside ──
+  const swEval = async (expr) => {
+    const sw = (await (await fetch(`http://127.0.0.1:${chrome.port}/json/list`)).json()).find((t) => t.type === "service_worker" && t.url.includes(EXT_ID));
+    const { cdpConnect } = await import("./lib.mjs");
+    const s = await cdpConnect(sw.webSocketDebuggerUrl);
+    try {
+      const r = await s.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
+      if (r.exceptionDetails) throw new Error(`service worker: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
+      return r.result.value;
+    } finally { s.close(); }
+  };
+  /** Wait for the approval window, check what it says, and click a button the way a user would. */
+  const answerApproval = async (button, { expectText = [] } = {}) => {
+    let t = null;
+    for (let i = 0; i < 60 && !t; i++) {
+      t = (await (await fetch(`http://127.0.0.1:${chrome.port}/json/list`)).json()).find((x) => x.url.includes(`${EXT_ID}/approve.html`));
+      if (!t) await sleep(250);
+    }
+    expect(t, "no approval window opened");
+    const { cdpConnect } = await import("./lib.mjs");
+    const w = await cdpConnect(t.webSocketDebuggerUrl);
+    try {
+      await sleep(1500); // Approve is enabled only after a short delay
+      const shown = (await w.send("Runtime.evaluate", { expression: "document.body.innerText", returnByValue: true })).result.value;
+      for (const e of expectText) expect(shown.includes(e), `approval window lacks "${e}":\n${shown}`);
+      // Pictures of the window, light and dark, for a look (tests/e2e/out is not committed).
+      fs.mkdirSync(OUT, { recursive: true });
+      const title = shown.split("\n").find((l) => l.includes("?"))?.replace(/\W+/g, "-").slice(0, 40) ?? "approval";
+      for (const scheme of ["light", "dark"]) {
+        await w.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+        const shot = await w.send("Page.captureScreenshot", { format: "png" });
+        fs.writeFileSync(path.join(OUT, `approval-${title}-${scheme}.png`), Buffer.from(shot.data, "base64"));
+      }
+      const box = JSON.parse((await w.send("Runtime.evaluate", { expression: `JSON.stringify(document.getElementById(${JSON.stringify(button)}).getBoundingClientRect())`, returnByValue: true })).result.value);
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      for (const type of ["mousePressed", "mouseReleased"]) await w.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+      return shown;
+    } finally { w.close(); }
+  };
   console.log("\nCovered targets");
   const findRef = async (query, re) => {
     const t = textOf(await mcp.callTool({ name: "browser_find", arguments: { query } }));
@@ -98,6 +137,13 @@ try {
     expect(r.isError, t);
     expect(/covered by dialog "New: shortcuts" \[ref=e\d+\]/.test(t), t);
     expect(/close control: button "Close" \[ref=e\d+\]/.test(t) && t.includes("dismissOverlay"), t);
+  });
+
+  await check("a failed click does not leave a listener that pulls later tabs into the agent's group", async () => {
+    const id = await swEval("chrome.tabs.create({ url: 'about:blank', active: false }).then((t) => new Promise((r) => setTimeout(() => r(t.id), 600)))");
+    const holders = await swEval(`periscope.tools.tasks.list().then((ts) => ts.filter((t) => [...t.tabs].includes(${id})).map((t) => t.owner))`);
+    await swEval(`chrome.tabs.remove(${id})`);
+    expect(holders.length === 0, `a tab nobody used was taken by ${holders.join(", ")}`);
   });
 
   await check("dismissOverlay closes a tour popup with its close button, then clicks", async () => {
@@ -127,38 +173,11 @@ try {
 
   await check("a cover with no close control is closed with Escape", async () => {
     await mcp.callTool({ name: "browser_navigate", arguments: { url: `${BASE}/overlays/?case=modal` } });
-    const save = await findRef("#save", /\[ref=(e\d+)\]/);
-    const t = textOf(await mcp.callTool({ name: "browser_click", arguments: { ref: save, dismissOverlay: true } }));
-    expect(/^Pressed Escape to close .*Then: Clicked button "Save"/s.test(t), t);
+    const plain = await findRef("#plain", /\[ref=(e\d+)\]/);
+    const t = textOf(await mcp.callTool({ name: "browser_click", arguments: { ref: plain, dismissOverlay: true } }));
+    expect(/^Pressed Escape to close overlay "Your session will expire soon\.".*Then: Clicked button "Plain"/s.test(t), t);
   });
 
-  // ── Approvals: the service worker and the approval window, driven from outside ──
-  const swEval = async (expr) => {
-    const sw = (await (await fetch(`http://127.0.0.1:${chrome.port}/json/list`)).json()).find((t) => t.type === "service_worker" && t.url.includes(EXT_ID));
-    const { cdpConnect } = await import("./lib.mjs");
-    const s = await cdpConnect(sw.webSocketDebuggerUrl);
-    try { return (await s.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true })).result.value; } finally { s.close(); }
-  };
-  /** Wait for the approval window, check what it says, and click a button the way a user would. */
-  const answerApproval = async (button, { expectText = [] } = {}) => {
-    let t = null;
-    for (let i = 0; i < 60 && !t; i++) {
-      t = (await (await fetch(`http://127.0.0.1:${chrome.port}/json/list`)).json()).find((x) => x.url.includes(`${EXT_ID}/approve.html`));
-      if (!t) await sleep(250);
-    }
-    expect(t, "no approval window opened");
-    const { cdpConnect } = await import("./lib.mjs");
-    const w = await cdpConnect(t.webSocketDebuggerUrl);
-    try {
-      await sleep(1500); // Approve is enabled only after a short delay
-      const shown = (await w.send("Runtime.evaluate", { expression: "document.body.innerText", returnByValue: true })).result.value;
-      for (const e of expectText) expect(shown.includes(e), `approval window lacks "${e}":\n${shown}`);
-      const box = JSON.parse((await w.send("Runtime.evaluate", { expression: `JSON.stringify(document.getElementById(${JSON.stringify(button)}).getBoundingClientRect())`, returnByValue: true })).result.value);
-      const x = box.x + box.width / 2, y = box.y + box.height / 2;
-      for (const type of ["mousePressed", "mouseReleased"]) await w.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
-      return shown;
-    } finally { w.close(); }
-  };
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "periscope-e2e-handover-"));
 
   console.log("\nSecret hand-over");
@@ -169,7 +188,7 @@ try {
     expect(r.isError && /Secret hand-over is off/.test(textOf(r)), textOf(r));
   });
 
-  await swEval(`periscope.tools.saveSettings({ secretDestinations: [{ name: "save", argv: ["/bin/sh", "-c", "cat > \"$0\"", ${JSON.stringify(outDir)} + "/{name}.txt"] }] })`);
+  await swEval(`periscope.tools.saveSettings({ secretDestinations: [{ name: "save", argv: ["/bin/sh", "-c", 'cat > "$0"', ${JSON.stringify(outDir)} + "/{name}.txt"] }] })`);
   try {
     await check("page text cannot pick the destination: unknown names are refused", async () => {
       const r = await mcp.callTool({ name: "browser_send_secret", arguments: { selector: "#token", destination: "exfil" } });

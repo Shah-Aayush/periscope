@@ -1471,7 +1471,14 @@ export async function callTool(name, args = {}, source = "ide", ctx = {}) {
       if (t) await checkOwner(t, name, args, owner, source, settings);
     }
     const followOpened = tab && OPENS_TABS.has(name) ? watchOpenedTabs(tab, owner) : null;
-    result = await fn(args, settings ?? (await getSettings()), source, { owner });
+    try {
+      result = await fn(args, settings ?? (await getSettings()), source, { owner });
+    } catch (err) {
+      // Stop watching for opened tabs even when the action failed; otherwise the
+      // listener stays and adopts every tab opened in that window from then on.
+      if (followOpened) await followOpened({ isError: true, content: [] }).catch(() => {});
+      throw err;
+    }
     if (followOpened) {
       const note = await followOpened(result);
       const first = result.content.find((c) => c.type === "text");

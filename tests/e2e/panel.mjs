@@ -521,8 +521,11 @@ try {
       await sleep(200);
       await shot("settings-handover-dark");
       await panel.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
-      await pv(`document.querySelector("[data-undest='github']").click(); document.querySelector("[data-unfolder]").click()`);
-      await waitFor(`(${saved}).secretDestinations?.length === 0`, 3000);
+      // One at a time, as a user would: each save rebuilds the list from the panel's last known settings.
+      await pv(`document.querySelector("[data-undest='github']").click()`);
+      await waitFor(`(${saved}).secretDestinations?.length === 0 && !document.querySelector("[data-undest]")`, 3000);
+      await pv(`document.querySelector("[data-unfolder]").click()`);
+      await waitFor(`(${saved}).uploadFolders?.length === 0`, 3000);
     } finally {
       await pv(`await chrome.storage.local.set({ periscopeSettings: { ...(${saved}), secretDestinations: [], uploadFolders: [] } }); document.querySelector("#close-settings").click()`);
     }
