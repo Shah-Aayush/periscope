@@ -13,6 +13,10 @@ import "../security.js";
 import * as cdp from "./cdp.js";
 import * as tasks from "./tasks.js";
 import * as capture from "./capture.js";
+import { waitForReady, countPending, readinessNote } from "./ready.js";
+import { createWatcher, SLICE_DEFAULT_S, SLICE_MAX_S } from "./watch.js";
+import * as approvals from "./approvals.js";
+import { findDestination, secretNameError, buildArgv, isMasked, acceptAllows, humanSize, displayCommand } from "./handover.js";
 
 const Sec = globalThis.PeriscopeSecurity;
 
@@ -32,6 +36,8 @@ const DEFAULT_SETTINGS = {
   keepHistory: true, // panel saves conversations to chat history (Settings)
   maxSteps: 60, // most steps one Act task may take; 0 = no limit
   notify: true, // desktop notification when a task finishes or needs the user while they are elsewhere
+  secretDestinations: [], // [{ name, argv }] local commands a page value may be handed to (browser_send_secret); none = off
+  uploadFolders: [], // folders files may be uploaded from (browser_upload_file); none = off
 };
 
 let workingTabId = null;
@@ -64,6 +70,12 @@ export async function saveSettings(patch) {
 }
 
 export function isPaused() { return paused; }
+
+// The native helper, for the tools that need the local machine (secret
+// hand-over, uploads). background.js passes bg/native.js in, which keeps this
+// module free of an import cycle (native.js imports callTool from here).
+let host = { request: async () => null };
+export function configureHost(h) { host = h; }
 
 tasks.configure({ groupWhen: async () => { const s = await getSettings(); return !!(s.groupTabs || s.groupOnly); } });
 
@@ -160,10 +172,13 @@ const STORE = /^https:\/\/(chromewebstore\.google\.com|chrome\.google\.com\/webs
 
 function hostOf(url) { try { return new URL(url).hostname; } catch { return ""; } }
 
+const APPROVAL_TAB = "That tab is Periscope's approval window, which only the user can see and answer. Wait for the result of your call instead.";
+
 async function resolveTab(args = {}) {
   if (args.tabId != null) {
     const tab = await chrome.tabs.get(Number(args.tabId)).catch(() => null);
     if (!tab) throw new ToolError(`No tab with id ${args.tabId}. Call browser_tabs to list tabs.`);
+    if (approvals.isApprovalTab(tab.id)) throw new ToolError(APPROVAL_TAB);
     return tab;
   }
   if (workingTabId != null) {
@@ -193,6 +208,25 @@ async function waitForLoad(tabId, timeoutMs = 30000) {
     const t = setTimeout(done, timeoutMs);
     chrome.tabs.onUpdated.addListener(onUpd);
   });
+}
+
+/**
+ * Wait (at most capMs) until the page has settled: parsed, DOM quiet and no
+ * content request open. See bg/ready.js. Returns the note to put in front of
+ * what was read, "" when the page settled in time.
+ */
+const READ_CAP_MS = 5000;
+const NAVIGATE_CAP_MS = 8000;
+async function settle(tabId, capMs = READ_CAP_MS) {
+  const r = await waitForReady({
+    capMs,
+    probe: async () => {
+      if (cdp.pendingDialog(tabId)) return { blocked: true };
+      return runInPage(tabId, "readiness", {}, { timeoutMs: 1500 }).catch(() => null);
+    },
+    pending: () => countPending(capture.inflightFor(tabId), Date.now()),
+  });
+  return readinessNote(r);
 }
 
 // ── Running code in the page ─────────────────────────────────────────────────
@@ -325,13 +359,54 @@ function dialogNote(d) {
   return `A JavaScript ${d.type} opened: "${d.message}". Call browser_handle_dialog to accept or dismiss it.`;
 }
 
-async function targetOf(tabId, args, verb) {
+async function targetOf(tabId, args, verb, { allowCovered = false } = {}) {
   const t = await runInPage(tabId, "target", { ref: args.ref, selector: args.selector });
   if (!t?.ok) throw new ToolError(t?.error ?? `Could not find the element to ${verb}.`);
-  if (t.coveredBy) {
-    throw new ToolError(`${t.label} is covered by ${t.coveredBy}, so a click would land on that instead. Close or scroll past it first (for example a cookie banner or dialog), then retry.`);
-  }
+  if (t.coveredBy && !allowCovered) throw new ToolError(coveredMessage(t, verb === "click"));
   return t;
+}
+
+/** What covers a target, whether it can be closed, and what to do next. */
+function coveredMessage(t, canDismiss) {
+  const c = t.cover;
+  const head = `${t.label} is covered by ${t.coveredBy}, so a click would land on that instead.`;
+  if (!c) return `${head} Close or scroll past it first, then retry.`;
+  if (c.consent) {
+    return `${head} It looks like a consent or permission prompt, so Periscope will not dismiss it for you${c.close ? ` (it has ${c.close.label} [ref=${c.close.ref}])` : ""}. Ask the user, or click the choice they told you to make.`;
+  }
+  if (c.close) return `${head} It has a close control: ${c.close.label} [ref=${c.close.ref}]. ${canDismiss ? "Pass dismissOverlay: true to close it and then click, or click that control first." : "Click that control first, then retry."}`;
+  return `${head} It has no obvious close control. ${canDismiss ? "Pass dismissOverlay: true to try Escape first, or " : ""}look at it with browser_snapshot and close it, then retry.`;
+}
+
+/**
+ * browser_click with dismissOverlay: close what covers the target with its own
+ * close control (or Escape when it has none), never with a control that
+ * accepts or allows anything, and never on a consent or permission prompt.
+ * Returns the re-measured target and a sentence about what was closed.
+ */
+async function dismissCover(tab, args, t) {
+  const c = t.cover;
+  if (!c || c.consent) throw new ToolError(coveredMessage(t, false));
+  let how;
+  if (c.close) {
+    await tools.browser_click({ ref: c.close.ref, tabId: tab.id });
+    how = `Closed ${t.coveredBy} with ${c.close.label} [ref=${c.close.ref}]`;
+  } else {
+    if (!(await useCdp(tab.id))) throw new ToolError(`${coveredMessage(t, false)} (Escape needs chrome.debugger, which is blocked here.)`);
+    await cdp.pressKey(tab.id, "Escape");
+    how = `Pressed Escape to close ${t.coveredBy}`;
+  }
+  // Closing often animates out; wait for the target to be clear, briefly.
+  const until = Date.now() + 2000;
+  let now = t;
+  while (Date.now() < until) {
+    await runInPage(tab.id, "nextFrame", {}, { timeoutMs: 1200 }).catch(() => {});
+    now = await runInPage(tab.id, "target", { ref: args.ref, selector: args.selector });
+    if (!now?.ok) throw new ToolError(`${how}, but then ${now?.error ?? "the target was gone"}`);
+    if (!now.coveredBy) return { t: now, how };
+    await sleep(100);
+  }
+  throw new ToolError(`${how}, but ${now.label} is still covered by ${now.coveredBy}. Take a snapshot to see what is in the way.`);
 }
 
 async function afterAction(tabId, beforeUrl) {
@@ -344,6 +419,44 @@ async function afterAction(tabId, beforeUrl) {
   return "";
 }
 
+// ── Watches (browser_watch) ──────────────────────────────────────────────────
+
+const watcher = createWatcher({
+  now: () => Date.now(),
+  sleep,
+  getTab: (id) => chrome.tabs.get(id).catch(() => null),
+  newestTabId: async () => Math.max(0, ...(await chrome.tabs.query({})).map((t) => t.id)),
+  newTabs: async (w) => (await chrome.tabs.query({})).filter((t) => t.id > w.baseline.maxTabId && (t.windowId === w.baseline.windowId || t.openerTabId === w.tabId)),
+  checkPage: (tabId, conds) => runInPage(tabId, "watchCheck", conds, { timeoutMs: 3000 }),
+  card: {
+    show: async (tabId, message) => {
+      const tab = await chrome.tabs.get(tabId);
+      // The user has to see this, so bring the tab forward whatever the setting (as browser_handoff does).
+      await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+      await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+      await runInPage(tabId, "overlay.handoff", { message, who: (await getBrand()).assistant, doneLabel: "Done" }, { timeoutMs: 5000 });
+      notifyActivity({ kind: "handoff", message, tabId });
+    },
+    state: (tabId) => runInPage(tabId, "overlay.handoffState", {}, { timeoutMs: 3000 }),
+    close: (tabId) => runInPage(tabId, "overlay.handoffClose", {}, { timeoutMs: 2000 }),
+  },
+  save: (list) => chrome.storage.session.set({ slWatches: list }).catch(() => {}),
+  onChange: (w) => {
+    // A card waiting for the user marks the task as waiting (its tab group shows it).
+    if (!w.owner || !w.conds.message) return;
+    tasks.update(w.owner, { status: w.hit || w.ended ? "running" : "waiting" }).catch(() => {});
+  },
+});
+chrome.storage.session.get("slWatches").then((r) => watcher.restore(r.slWatches)).catch(() => {});
+chrome.tabs.onUpdated.addListener((tabId, info) => { if (info.url) watcher.sawUrl(tabId, info.url); });
+
+/** The user answered a card on a page (from content-agent.js via background.js). */
+export function cardAnswered(tabId, answer) {
+  if (answer && (answer.status === "continue" || answer.status === "cancelled")) {
+    watcher.cardAnswered(tabId, { status: answer.status, note: String(answer.note ?? "").slice(0, 1000) });
+  }
+}
+
 // ── Access control ───────────────────────────────────────────────────────────
 
 const READ_ONLY = new Set([
@@ -351,13 +464,18 @@ const READ_ONLY = new Set([
   "browser_network", "browser_network_request", "browser_wait_for", "browser_highlight", "browser_audit",
 ]);
 
+/** Whether this call only reads: the read-only tools, listing tabs, and watching without a card. */
+function readsOnly(name, args) {
+  return READ_ONLY.has(name) || (name === "browser_tabs" && (args.action ?? "list") === "list") || (name === "browser_watch" && !args.message);
+}
+
 async function checkAccess(name, args, source) {
   if (name === "browser_status") return;
   if (paused) throw new ToolError("The user paused Periscope. Ask them to click Resume on the page banner or in the Periscope panel, then try again.");
   const settings = await getSettings();
   if (source === "ide") {
     if (settings.ideAccess === "off") throw new ToolError("Agent access is turned off in Periscope settings. Ask the user to enable it.");
-    const readOnly = READ_ONLY.has(name) || (name === "browser_tabs" && (args.action ?? "list") === "list");
+    const readOnly = readsOnly(name, args);
     if (settings.ideAccess === "read" && !readOnly) throw new ToolError(`Periscope is set to read-only for agents, so ${name} is not allowed. Ask the user to allow full access in Periscope settings.`);
   }
   return settings;
@@ -371,6 +489,28 @@ function isBlocked(url, settings) {
 async function checkSite(tab, settings) {
   if (isBlocked(tab.url, settings)) throw new ToolError(`The user has blocked Periscope on ${hostOf(tab.url)}.`);
 }
+
+// ── Secret hand-over state ───────────────────────────────────────────────────
+// Values handed over this session are scrubbed from every tool result (a page
+// may show or log them later). They live only in this service worker's memory.
+const handedOver = [];
+const MIN_SCRUB = 6; // shorter values would blank out ordinary text
+function rememberSecret(v) {
+  if (v.length < MIN_SCRUB || handedOver.includes(v)) return;
+  handedOver.push(v);
+  if (handedOver.length > 50) handedOver.shift();
+}
+function scrubHandedOver(t) {
+  let out = t;
+  for (const v of handedOver) if (out.includes(v)) out = out.split(v).join("[REDACTED: handed-over secret]");
+  return out;
+}
+// While a value is being revealed and read, no other tool may use that tab.
+const secretBusy = new Set();
+// Tabs still showing a revealed value Periscope could not hide again: no screenshots until they navigate.
+const exposedTabs = new Set();
+chrome.tabs.onUpdated.addListener((tabId, info) => { if (info.status === "loading" || info.url) exposedTabs.delete(tabId); });
+chrome.tabs.onRemoved.addListener((tabId) => { exposedTabs.delete(tabId); secretBusy.delete(tabId); });
 
 /** For tools that open a URL: the destination must not be blocked either. */
 async function checkDestination(url, settings) {
@@ -422,13 +562,16 @@ const tools = {
       setWorkingTab(tab.id);
       if (front) await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
       await waitForLoad(tab.id);
+      const scriptable = !RESTRICTED.test(url) && !STORE.test(url);
+      const note = scriptable ? await settle(tab.id, NAVIGATE_CAP_MS) : "";
       const t = await chrome.tabs.get(tab.id);
-      return text(`Opened tab [${t.id}] ${t.title || ""} ${t.url || url}. It is now the working tab${front ? "" : " (in the background; the user is looking at another tab)"}.`);
+      return text(`Opened tab [${t.id}] ${t.title || ""} ${t.url || url}. It is now the working tab${front ? "" : " (in the background; the user is looking at another tab)"}.${note ? `\n${note}` : ""}`);
     }
     if (action === "select") {
       if (args.tabId == null) throw new ToolError("Pass tabId to select a tab.");
       const tab = await chrome.tabs.get(Number(args.tabId)).catch(() => null);
       if (!tab) throw new ToolError(`No tab with id ${args.tabId}. Call browser_tabs to list tabs.`);
+      if (approvals.isApprovalTab(tab.id)) throw new ToolError(APPROVAL_TAB);
       if (owner) await tasks.adopt(owner, tab, { group: false });
       // Switch tabs inside Chrome only; raising the window would take keyboard
       // focus away from the user's editor.
@@ -442,7 +585,7 @@ const tools = {
       if (workingTabId === tab.id) setWorkingTab(null);
       return text(`Closed tab [${tab.id}] ${tab.title}.`);
     }
-    const all = await chrome.tabs.query({});
+    const all = (await chrome.tabs.query({})).filter((t) => !approvals.isApprovalTab(t.id));
     let working = task?.working ?? null;
     if (!owner) try { working = (await resolveTab({})).id; } catch {}
     const line = (t) => `- [${t.id}] ${t.title || "(untitled)"} ${t.url}${t.active ? " (active)" : ""}${t.id === working ? " (working)" : ""}`;
@@ -471,34 +614,39 @@ const tools = {
     else await chrome.tabs.update(tab.id, { url: normalizeUrl(target) });
     await sleep(150);
     await waitForLoad(tab.id);
-    const t = await chrome.tabs.get(tab.id);
+    let t = await chrome.tabs.get(tab.id);
     if (isBlocked(t.url, settings ?? (await getSettings()))) {
       throw new ToolError(`That page is on ${hostOf(t.url)}, which the user has blocked. Periscope will not read or act on it.`);
     }
-    return text(`Loaded "${t.title || "(untitled)"}" ${t.url}\nCall browser_snapshot to see the page.`);
+    const note = RESTRICTED.test(t.url || "") || STORE.test(t.url || "") ? "" : await settle(tab.id, NAVIGATE_CAP_MS);
+    t = await chrome.tabs.get(tab.id).catch(() => t); // single-page apps set the title late
+    return text(`Loaded "${t.title || "(untitled)"}" ${t.url}\n${note ? `${note}\n` : ""}Call browser_snapshot to see the page.`);
   },
 
   async browser_snapshot(args) {
     const tab = await resolveTab(args);
     assertScriptable(tab);
     setWorkingTab(tab.id);
+    const note = await settle(tab.id);
     const out = await runInPage(tab.id, "snapshot", { filter: args.filter ?? "all", maxChars: clampNum(args.maxChars, 1000, 200000, 20000) });
-    return text(`${out}\nTab id: ${tab.id}`);
+    return text(`${note ? `${note}\n` : ""}${out}\nTab id: ${tab.id}`);
   },
 
   async browser_get_text(args) {
     const tab = await resolveTab(args);
     assertScriptable(tab);
+    const note = await settle(tab.id);
     const out = await runInPage(tab.id, "getText", { maxChars: clampNum(args.maxChars, 1000, 300000, 30000) });
-    return text(out);
+    return text(`${note ? `${note}\n` : ""}${out}`);
   },
 
   async browser_find(args) {
     const tab = await resolveTab(args);
     assertScriptable(tab);
+    const note = await settle(tab.id);
     const { matches, total } = await runInPage(tab.id, "find", { query: args.query, limit: clampNum(args.limit, 1, 100, 20) });
-    if (!matches.length) return text(`Nothing on the page matches "${args.query}".`);
-    return text(`${total} match${total === 1 ? "" : "es"} for "${args.query}"${total > matches.length ? ` (showing ${matches.length})` : ""}:\n${matches.join("\n")}`);
+    if (!matches.length) return text(`${note ? `${note}\n` : ""}Nothing on the page matches "${args.query}".`);
+    return text(`${note ? `${note}\n` : ""}${total} match${total === 1 ? "" : "es"} for "${args.query}"${total > matches.length ? ` (showing ${matches.length})` : ""}:\n${matches.join("\n")}`);
   },
 
   async browser_click(args) {
@@ -506,10 +654,11 @@ const tools = {
     assertScriptable(tab);
     setWorkingTab(tab.id);
     await ensureVisible(tab);
-    let point, label;
+    let point, label, first = "";
     if (args.ref || args.selector) {
-      const t = await targetOf(tab.id, args, "click");
-      if (t.disabled) throw new ToolError(`${t.label} is disabled.`);
+      let t = await targetOf(tab.id, args, "click", { allowCovered: !!args.dismissOverlay });
+      if (t.coveredBy) { const d = await dismissCover(tab, args, t); t = d.t; first = `${d.how}. Then: `; }
+      if (t.disabled) throw new ToolError(`${first}${t.label} is disabled.`);
       point = { x: t.x, y: t.y }; label = t.label;
     } else if (Number.isFinite(args.x) && Number.isFinite(args.y)) {
       point = { x: Math.round(args.x), y: Math.round(args.y) }; label = `(${point.x}, ${point.y})`;
@@ -519,7 +668,7 @@ const tools = {
     if (await useCdp(tab.id)) {
       await cursorClick(tab.id, point);
       const dialog = await cdp.guardDialog(tab.id, () => cdp.click(tab.id, point.x, point.y, { button: args.button ?? "left", clickCount: args.doubleClick ? 2 : 1, modifiers: cdp.modifierMask(args.modifiers) }));
-      if (dialog) { await cursorDone(tab.id); return text(`Clicked ${label}. ${dialogNote(dialog)}`); }
+      if (dialog) { await cursorDone(tab.id); return text(`${first}Clicked ${label}. ${dialogNote(dialog)}`); }
     } else {
       await cursorClick(tab.id, point);
       const r = await runInPage(tab.id, "domClick", { ref: args.ref, selector: args.selector, x: point.x, y: point.y, doubleClick: args.doubleClick });
@@ -527,7 +676,7 @@ const tools = {
     }
     await cursorDone(tab.id);
     const after = await afterAction(tab.id, tab.url);
-    return text(`Clicked ${label}.${after ? ` ${after}` : ""}`);
+    return text(`${first}Clicked ${label}.${after ? ` ${after}` : ""}`);
   },
 
   async browser_type(args) {
@@ -685,6 +834,7 @@ const tools = {
 
   async browser_screenshot(args, _settings, source) {
     const tab = await resolveTab(args);
+    if (exposedTabs.has(tab.id)) throw new ToolError("This tab still shows a secret that Periscope handed over and could not hide again, so screenshots of it are off until the page reloads or navigates. Read it with browser_snapshot instead (the secret is redacted there).");
     let data, mime = "image/jpeg", note = "";
     const scriptable = !RESTRICTED.test(tab.url || "") && !STORE.test(tab.url || "");
     const visible = scriptable ? await ensureVisible(tab) : tab.active;
@@ -910,6 +1060,159 @@ const tools = {
     return text(`Pointed at ${t.label}.`);
   },
 
+  async browser_watch(args, settings, _source, ctx = {}) {
+    const sliceMs = clampNum(args.waitSec, 1, SLICE_MAX_S, SLICE_DEFAULT_S) * 1000;
+    let w;
+    if (args.id) {
+      w = watcher.find(args.id, ctx.owner ?? null);
+      if (!w) throw new ToolError(`There is no watch ${args.id} (it already reported a change, ended, or belongs to another task). Arm a new one with what to wait for.`);
+      if (args.cancel) { await watcher.cancel(w); return text(`Stopped watch ${w.id}.`); }
+      // Each call marks an IDE task as running; while the card waits it is waiting on the user.
+      if (w.conds.message && ctx.owner) await tasks.update(ctx.owner, { status: "waiting" }).catch(() => {});
+    } else {
+      if (args.message && settings.allowHandoff === false) throw new ToolError("Hand-off cards are turned off in Periscope settings, so no card was shown. Watch without a message, or ask the user in chat.");
+      const tab = await resolveTab(args);
+      if (args.message || args.text || args.textGone || args.selector || args.selectorGone) assertScriptable(tab);
+      try { w = await watcher.arm(args, ctx.owner ?? null, tab); }
+      catch (err) { throw new ToolError(err.message); }
+    }
+    const r = await watcher.wait(w, sliceMs);
+    if (r.status === "expired") throw new ToolError(r.text);
+    return text(r.text);
+  },
+
+  async browser_send_secret(args, settings, _source, ctx = {}) {
+    // Off until the user lists a destination; checked before anything else happens.
+    const list = Array.isArray(settings.secretDestinations) ? settings.secretDestinations : [];
+    if (!list.length) throw new ToolError("Secret hand-over is off: the user has not set up any destination. Ask them to add one in Periscope Settings, under Secret hand-over, if they want this.");
+    const dest = findDestination(list, args.destination);
+    if (!dest) throw new ToolError(`There is no destination called "${String(args.destination ?? "").slice(0, 60)}". The user set up: ${list.map((d) => `"${d.name}"`).join(", ")}. Use one of those names exactly.`);
+    const nameErr = secretNameError(dest, args.name);
+    if (nameErr) throw new ToolError(nameErr);
+    const argv = buildArgv(dest, args.name);
+    if (!args.ref && !args.selector) throw new ToolError("Pass the ref of the element that holds the value (from browser_snapshot or browser_find).");
+    const tab = await resolveTab(args);
+    assertScriptable(tab);
+    const el = await runInPage(tab.id, "secretTarget", { ref: args.ref, selector: args.selector });
+    if (!el?.ok) throw new ToolError(el?.error ?? "Could not find the element that holds the value.");
+    let reveal = null;
+    if (args.revealRef) {
+      reveal = await runInPage(tab.id, "target", { ref: args.revealRef, scroll: false });
+      if (!reveal?.ok) throw new ToolError(`revealRef: ${reveal?.error ?? "not found"}`);
+    }
+
+    // The user approves each hand-over, in a window only they can answer.
+    await ensureVisible(tab);
+    await runInPage(tab.id, "overlay.highlight", { rect: el.rect, text: "This value", durationMs: 30000 }).catch(() => {});
+    const origin = (() => { try { return new URL(tab.url).origin; } catch { return tab.url; } })();
+    const { assistant } = await getBrand();
+    const answer = await approvals.ask({
+      eyebrow: `${assistant}: secret hand-over`,
+      title: "Send a value from this page to a command on your computer?",
+      rows: [
+        ["From site", origin],
+        ["Element", `${el.label}${el.password ? " (password field)" : ""}`, true],
+        ...(reveal ? [["Show button", `${reveal.label}, clicked to show the value and again to hide it`, true]] : []),
+        ["Destination", dest.name, true],
+        ["Runs", displayCommand(argv)],
+      ],
+      note: "The value goes straight to the command's input. The agent never sees it, only whether it was delivered and how many characters it had. The element is outlined on the page.",
+      approveLabel: "Send",
+    }, { near: tab.windowId });
+    await runInPage(tab.id, "overlay.done", {}).catch(() => {});
+    if (!answer.approved) {
+      throw new ToolError(answer.reason === "timeout" ? "The user did not answer the approval in time, so nothing was sent."
+        : answer.reason === "busy" ? "Other approvals are still waiting for the user. Try again when they have answered."
+        : "The user denied the hand-over, so nothing was sent.");
+    }
+
+    // Read the value, with the tab closed to every other tool while it may be visible.
+    secretBusy.add(tab.id);
+    let value = null;
+    let hidden = true;
+    let revealed = false;
+    try {
+      if (reveal) { await tools.browser_click({ ref: args.revealRef, tabId: tab.id }); revealed = true; }
+      const r = await runInPage(tab.id, "readSecret", { ref: args.ref, selector: args.selector, path: el.path });
+      if (!r?.ok) throw new ToolError(r?.error ?? "Could not read the value.");
+      if (isMasked(r.value)) throw new ToolError(`${el.label} shows only a masked value${reveal ? ", even after clicking the show button" : ""}. Pass revealRef: the ref of the button that shows it.`);
+      value = r.value;
+    } finally {
+      if (revealed) {
+        // Hide it again, and check that it is hidden.
+        await tools.browser_click({ ref: args.revealRef, tabId: tab.id }).catch(() => {});
+        const after = await runInPage(tab.id, "readSecret", { ref: args.ref, selector: args.selector, path: el.path }).catch(() => null);
+        hidden = !(after?.ok && (!value || after.value === value));
+      }
+      if (value) rememberSecret(value);
+      if (!hidden) exposedTabs.add(tab.id);
+      secretBusy.delete(tab.id);
+    }
+
+    const result = await host.request({ type: "secret_deliver", argv, value }, { timeoutMs: 45000 });
+    const chars = value.length;
+    value = null;
+    const stillShown = hidden ? "" : " Periscope could not hide the value on the page again; screenshots of this tab are off until it reloads.";
+    if (!result) throw new ToolError(`Periscope's helper did not answer, so the value may not have been delivered. Run \`node scripts/setup.mjs --doctor\`.${stillShown}`);
+    if (!result.ok) throw new ToolError(`Not delivered: ${result.reason}${stillShown}`);
+    return text(`Delivered, ${chars} characters, to "${dest.name}".${stillShown}`);
+  },
+
+  async browser_upload_file(args, settings) {
+    // Off until the user allows a folder; checked before anything else happens.
+    const roots = Array.isArray(settings.uploadFolders) ? settings.uploadFolders : [];
+    if (!roots.length) throw new ToolError("File upload is off: the user has not allowed any folder. Ask them to add one in Periscope Settings, under Upload folders, if they want this.");
+    if (typeof args.path !== "string" || !args.path.trim()) throw new ToolError("Pass path: the full path of the file, inside a folder the user allowed.");
+    if (!args.ref && !args.selector) throw new ToolError("Pass the ref of the file input, or of its Choose file button or drop zone.");
+    const tab = await resolveTab(args);
+    assertScriptable(tab);
+    const target = await runInPage(tab.id, "fileTarget", { ref: args.ref, selector: args.selector });
+    if (!target?.ok) throw new ToolError(target?.error ?? "Could not find the file input.");
+    // The helper checks the path: a regular file inside an allowed folder once
+    // links are resolved, not hidden, not too large.
+    const file = await host.request({ type: "file_check", path: args.path, roots });
+    if (!file) throw new ToolError("Periscope's helper did not answer. Run `node scripts/setup.mjs --doctor`.");
+    if (!file.ok) throw new ToolError(file.reason);
+
+    await ensureVisible(tab);
+    await runInPage(tab.id, "overlay.highlight", { rect: target.rect, text: "Upload here", durationMs: 30000 }).catch(() => {});
+    const origin = (() => { try { return new URL(tab.url).origin; } catch { return tab.url; } })();
+    const fits = acceptAllows(target.accept, file.name, file.mime);
+    const { assistant } = await getBrand();
+    const answer = await approvals.ask({
+      eyebrow: `${assistant}: file upload`,
+      title: `Upload ${file.name} to this page?`,
+      rows: [
+        ["File", file.name, true],
+        ["Size", humanSize(file.size), true],
+        ["From", file.realPath],
+        ["To site", origin],
+        ["Page", tab.title || "(untitled)", true],
+        ["Field", target.label, true],
+      ],
+      note: fits ? "The file is put on the page's file input, as if you had chosen it. The page then has it; it may still need its own Upload or Submit button."
+        : `The field asks for ${target.accept}, and this file may not be accepted. The file is put on the page's file input, as if you had chosen it.`,
+      warn: !fits,
+      approveLabel: "Upload",
+    }, { near: tab.windowId });
+    await runInPage(tab.id, "overlay.done", {}).catch(() => {});
+    if (!answer.approved) {
+      throw new ToolError(answer.reason === "timeout" ? "The user did not answer the approval in time, so nothing was uploaded."
+        : answer.reason === "busy" ? "Other approvals are still waiting for the user. Try again when they have answered."
+        : "The user denied the upload.");
+    }
+
+    // Read it now, checking it is still the file the user approved.
+    const chunks = [];
+    const read = await host.request({ type: "file_read", path: args.path, roots, fileId: file.id }, { onData: (d) => chunks.push(d), timeoutMs: 120000 });
+    if (!read) throw new ToolError("Periscope's helper did not answer while reading the file. Run `node scripts/setup.mjs --doctor`.");
+    if (!read.ok) throw new ToolError(read.reason);
+    const r = await runInPage(tab.id, "setFile", { ref: target.inputRef, path: target.path, name: read.name, mime: read.mime, lastModified: read.lastModified, b64: chunks.join("") }, { timeoutMs: 60000 });
+    if (!r?.ok) throw new ToolError(r?.error ?? "Could not put the file on the page.");
+    const after = await afterAction(tab.id, tab.url);
+    return text(`Put ${read.name} (${humanSize(read.size)}) on ${target.label}. If the page has its own Upload or Submit button, it still needs a click.${after ? ` ${after}` : ""}`);
+  },
+
   async browser_handoff(args, settings) {
     // Checked first: when off, nothing is shown and no tab is brought forward.
     if (settings.allowHandoff === false) throw new ToolError("Hand-off cards are turned off in Periscope settings, so nothing was shown. Ask the user in chat instead and wait for their reply.");
@@ -956,7 +1259,7 @@ const tools = {
 async function typeInto(tabId, args, value, clear, quick = false) {
   const t = await runInPage(tabId, "prepareType", { ref: args.ref, selector: args.selector, clear });
   if (!t?.ok) throw new ToolError(t?.error ?? "Could not find the field.");
-  if (t.coveredBy) throw new ToolError(`${t.label} is covered by ${t.coveredBy}. Close it first.`);
+  if (t.coveredBy) throw new ToolError(coveredMessage(t, false));
   if (!t.editable && !["INPUT", "TEXTAREA"].includes(t.tag)) {
     // Not obviously editable: click it so custom widgets can take focus.
     await tools.browser_click({ ref: t.ref, tabId });
@@ -1070,7 +1373,7 @@ async function checkOwner(tab, name, args, owner, source, settings) {
     const mine = owner ? new Set((await tasks.tabsOf(owner)).map((t) => t.id)) : new Set();
     if (!mine.has(tab.id)) throw new ToolError(notInGroup(tab));
   }
-  const readOnly = READ_ONLY.has(name) || (name === "browser_tabs" && args.action === "select");
+  const readOnly = (name !== "browser_tabs" && readsOnly(name, args)) || (name === "browser_tabs" && args.action === "select");
   if (readOnly) return;
   const holder = await tasks.ownerOf(tab.id);
   if (!holder || holder === owner) return;
@@ -1155,18 +1458,27 @@ export async function callTool(name, args = {}, source = "ide", ctx = {}) {
         const w = (await tasks.get(owner))?.working;
         if (w != null && (await chrome.tabs.get(w).catch(() => null))) args.tabId = w;
       }
-      tab = await resolveTab(args).catch(() => null);
+      tab = await resolveTab(args).catch((err) => { if (err.message === APPROVAL_TAB) throw err; return null; });
       if (tab) {
+        if (secretBusy.has(tab.id)) throw new ToolError("Periscope is reading a secret on this tab for a hand-over. Try again in a moment.");
         args.tabId = tab.id;
         await checkSite(tab, settings);
         await checkOwner(tab, name, args, owner, source, settings);
       }
     } else if (name === "browser_tabs" && ["select", "close"].includes(args.action) && args.tabId != null) {
+      if (approvals.isApprovalTab(Number(args.tabId))) throw new ToolError(APPROVAL_TAB);
       const t = await chrome.tabs.get(Number(args.tabId)).catch(() => null);
       if (t) await checkOwner(t, name, args, owner, source, settings);
     }
     const followOpened = tab && OPENS_TABS.has(name) ? watchOpenedTabs(tab, owner) : null;
-    result = await fn(args, settings ?? (await getSettings()), source, { owner });
+    try {
+      result = await fn(args, settings ?? (await getSettings()), source, { owner });
+    } catch (err) {
+      // Stop watching for opened tabs even when the action failed; otherwise the
+      // listener stays and adopts every tab opened in that window from then on.
+      if (followOpened) await followOpened({ isError: true, content: [] }).catch(() => {});
+      throw err;
+    }
     if (followOpened) {
       const note = await followOpened(result);
       const first = result.content.find((c) => c.type === "text");
@@ -1179,6 +1491,7 @@ export async function callTool(name, args = {}, source = "ide", ctx = {}) {
         ? `${err.message}. Chrome pauses pages it is not showing. Turn on "Work in the background" in Periscope settings, or bring Chrome to the front, and try again.`
         : `Periscope error in ${name}: ${err.message}`);
   }
+  if (handedOver.length) for (const c of result.content) if (c.type === "text") c.text = scrubHandedOver(c.text);
   entry.ok = !result.isError;
   entry.ms = Date.now() - started;
   entry.summary = (result.content.find((c) => c.type === "text")?.text ?? "").split("\n")[0].slice(0, 160);

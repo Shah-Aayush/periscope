@@ -403,6 +403,8 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
 .chips.memory li { height: auto; min-height: 24px; padding: 4px 4px 4px 8px; border-radius: 4px; align-items: flex-start; justify-content: space-between; line-height: 16px; overflow-wrap: anywhere; }
 .chips.memory li button { flex: none; }
 .inline-form { display: flex; gap: 8px; flex-wrap: wrap; }
+.form-error { color: var(--support-error); margin-top: 8px; }
+.chips.memory code { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 11px; color: var(--text-secondary); }
 .inline-form input { flex: 1; min-width: 140px; height: 32px; padding: 0 12px; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--field); color: var(--text-primary); font: inherit; }
 .inline-form input:focus { outline: 2px solid var(--focus); outline-offset: -2px; }
 .number-field { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 12px 0 4px; }

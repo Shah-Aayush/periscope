@@ -31,7 +31,7 @@ Everything Periscope does, with a one-line way to show it. Use it as a checklist
 | **Activity** | Every action taken, from the panel or an MCP client, with timings (in developer tools) | Open developer tools, then Activity, after an Act task |
 | **Notifications** | A desktop notification when a task finishes or needs you while you are in another window, and when an MCP client cannot see a minimized Chrome | Start an Act task, switch to another app, wait for the notification and click it |
 
-## From your AI agent (25 browser tools over MCP)
+## From your AI agent (28 browser tools over MCP)
 
 | Feature | What it does | Ask your agent |
 |---|---|---|
@@ -40,12 +40,18 @@ Everything Periscope does, with a one-line way to show it. Use it as a checklist
 | **Test a flow** | Fills forms, clicks, presses keys, drags, handles dialogs, resizes to mobile, waits for results | "Create a ticket on the playground and check it appears in the list" |
 | **Point things out** | Highlights an element on the page with a label | "Highlight the button that fails" |
 | **Hand-off** | For sign-in, MFA or a CAPTCHA, the agent shows a "Your turn" card and waits for you | "Sign in to the portal; hand it to me when you need my password" |
+| **Reads wait for the page** | Navigating and reading (snapshot, text, find) wait until the page has settled: parsed, no DOM changes for half a second and none of its own requests still open, at most 5 s (8 s after navigating). An app that is still loading says so ("still loading after 5 s, 12 elements so far") instead of looking empty | "Open the playground's /spa/ page and list the tokens": the first read already has the table |
+| **Covered targets** | When a popup, tour or banner covers what the agent wants to click, the error names it (role, text, ref) and its close control. With `dismissOverlay` the agent closes it with that control (or Escape when there is none) and then clicks, and the result reports both steps. It never presses anything that accepts or allows, and leaves consent and permission prompts to you | On `/overlays/`: "Click Save" closes the tour popup first; on `/overlays/?case=cookies` it stops and asks |
+| **Watch and wake** | The agent waits, for minutes, until something changes: the URL, text or an element appearing or going away, a new tab, or you clicking **Done** on a card it shows. Each call waits about 45 s and says "still waiting" with a watch id; the agent calls again with the id, and nothing that happens in between is missed. No more typing "done" in chat | "Ask me to verify my email on the playground, and carry on when I click Done" |
+| **Secret hand-over** | The agent can send a value shown on a page (an API token, a password field, a key behind a Show button) straight to a command on your computer, such as `gh secret set`, without ever seeing it. You approve each one in a Periscope window that names the site, the element and the command. Off until you add a destination in Settings. See [security.md](security.md) | Settings, Secret hand-over: add `save`, `sh -c 'cat > "$0"' /tmp/{name}.txt`. Then on `/vendor-console/`: "Store the auth token as PLIVO_AUTH_TOKEN with the save destination" |
+| **File upload** | The agent puts a file from a folder you allowed (a passport scan for a KYC form) on the page's file input, after you approve it in a Periscope window that shows the name, size, path and site. Hidden files and links that lead out of the folder are refused. Off until you add a folder in Settings | Settings, Upload folders: add a folder with a PDF in it. Then on `/vendor-console/`: "Upload passport.pdf as my ID document" |
 | **Tab groups** | Each IDE workspace gets its own tab group, named after the project. Drag a tab in to share it; optionally the agent may use only its group's tabs | Settings: "Let your AI agent use only its own group's tabs" |
 
 ## Safety and control
 
 - **Stop and Pause**: a Stop button on the page and Pause in the panel; clicking Cancel on Chrome's debugging bar also pauses.
 - **Access levels**: full, read-only or off for MCP clients; blocked sites the agent never reads or acts on.
+- **Approvals only you can answer**: handing a secret to a command and uploading a file are off until you set them up, and each use asks you in a window of Periscope's own that pages and agents cannot reach.
 - **Secrets hidden**: tokens, cookies, keys and password fields are redacted in page text, console, URLs and network bodies before the agent sees them. Memory refuses anything that looks like a secret.
 - **The agent does not type passwords, card numbers or codes**, and does not solve CAPTCHAs; it hands those to you.
 - **Side panel sessions cannot run commands**: Periscope rejects the chat CLI's requests to run commands or edit files.

@@ -39,7 +39,7 @@ const TOOLS = [
   },
   {
     name: "browser_navigate",
-    description: "Go to a URL in the working tab and wait for it to load. Also accepts \"back\", \"forward\" and \"reload\".",
+    description: "Go to a URL in the working tab and wait until the page has settled (loaded, DOM quiet, its own requests done; at most 8 s). Also accepts \"back\", \"forward\" and \"reload\".",
     inputSchema: {
       type: "object",
       properties: { url: { type: "string" }, tabId },
@@ -49,7 +49,7 @@ const TOOLS = [
   },
   {
     name: "browser_snapshot",
-    description: "Accessibility-style outline of the page: roles, names, values and states, with a ref (e.g. e12) on every element you can act on. The best way to understand a page before clicking or typing. Refs stay valid until the page navigates.",
+    description: "Accessibility-style outline of the page: roles, names, values and states, with a ref (e.g. e12) on every element you can act on. The best way to understand a page before clicking or typing. Refs stay valid until the page navigates. Like every read, it first waits (at most 5 s) for the page to settle, and says so if it had not.",
     inputSchema: {
       type: "object",
       properties: {
@@ -85,7 +85,7 @@ const TOOLS = [
   },
   {
     name: "browser_click",
-    description: "Click an element with a real mouse event. The user sees an animated cursor move to the target first.",
+    description: "Click an element with a real mouse event. The user sees an animated cursor move to the target first. If something covers the target, the error names it and its close control.",
     inputSchema: {
       type: "object",
       properties: {
@@ -93,6 +93,7 @@ const TOOLS = [
         button: { type: "string", enum: ["left", "right", "middle"], description: "Default left." },
         doubleClick: { type: "boolean" },
         modifiers: { type: "array", items: { type: "string", enum: ["Alt", "Control", "Meta", "Shift"] } },
+        dismissOverlay: { type: "boolean", description: "If a popup or tour covers the target, close it with its own close control (or Escape) first, then click. Never used on consent or permission prompts." },
       },
     },
     annotations: { readOnlyHint: false, destructiveHint: true },
@@ -303,6 +304,59 @@ const TOOLS = [
     annotations: { readOnlyHint: true },
   },
   {
+    name: "browser_watch",
+    description: "Wait, for minutes if needed, until something changes: the URL, text or an element appearing or going away, a new tab, or the user clicking Done on a card (pass message). Use it instead of asking the user to type \"done\". Each call waits up to waitSec (default 45); if nothing changed it says \"Still waiting\" with a watch id: call again with {id} to keep waiting, nothing is missed in between. The watch ends after forMinutes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Keep waiting on this watch (from an earlier \"Still waiting\")." },
+        urlChange: { type: "boolean", description: "Wake when the tab's URL changes." },
+        urlIncludes: { type: "string", description: "Wake when the URL contains this." },
+        text: { type: "string", description: "Wake when this text is visible (case-insensitive)." },
+        textGone: { type: "string", description: "Wake when this text is no longer visible." },
+        selector: { type: "string", description: "Wake when a visible element matches this CSS selector." },
+        selectorGone: { type: "string", description: "Wake when no visible element matches it." },
+        newTab: { type: "boolean", description: "Wake when a new tab opens." },
+        message: { type: "string", description: "Show a card asking the user to do this; wake when they click Done." },
+        waitSec: { type: "number", description: "How long this call waits, 1 to 50. Default 45." },
+        forMinutes: { type: "number", description: "How long the watch lives, 1 to 240. Default 30." },
+        cancel: { type: "boolean", description: "With id: stop that watch." },
+        tabId,
+      },
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false },
+  },
+  {
+    name: "browser_send_secret",
+    description: "Hand a value shown on the page (an API token, a password field) straight to a local command the user set up in Periscope settings, without you seeing it. The user approves each time. Returns only whether it was delivered and its length. Off until the user adds a destination.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...target,
+        destination: { type: "string", description: "Name of a destination from the user's settings." },
+        name: { type: "string", description: "Label for the value (e.g. PLIVO_AUTH_TOKEN), for destinations that take one." },
+        revealRef: { type: "string", description: "Ref of a Show button to click before reading and again after." },
+        tabId,
+      },
+      required: ["destination"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true },
+  },
+  {
+    name: "browser_upload_file",
+    description: "Put a local file (a KYC document, say) on the page's file input, after the user approves it. The file must be inside a folder the user allowed in Periscope settings; off until they add one. Pass the ref of the file input or of its Choose file button.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...target,
+        path: { type: "string", description: "Full path of the file (or ~/...)." },
+        tabId,
+      },
+      required: ["path"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true },
+  },
+  {
     name: "browser_handoff",
     description: "Pause and ask the user to do something in the browser themselves (sign in, pass MFA or a CAPTCHA, choose a file, confirm a purchase). Shows a card on the page and waits until they click Continue. Returns their optional note. If the user turned off hand-off cards in Periscope settings, it returns an error at once and shows nothing; then ask the user in chat instead.",
     inputSchema: {
@@ -319,6 +373,9 @@ const TOOLS = [
 ];
 
 const TOOL_TIMEOUTS = {
+  browser_upload_file: 120000, // the user's approval (up to 40 s) and reading up to 25 MB
+  browser_send_secret: 90000, // the user's approval (up to 40 s) and the command (up to 12 s)
+  browser_watch: 65000,
   browser_handoff: 610000,
   browser_wait_for: 45000,
   browser_navigate: 60000,

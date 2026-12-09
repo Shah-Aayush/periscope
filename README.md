@@ -144,11 +144,11 @@ MCP clients see these as the `periscope` server. Element refs like `e12` come fr
 |---|---|
 | `browser_status` | Is the browser connected, which tab the agent is working in, is it paused |
 | `browser_tabs` | List, open, switch to or close tabs |
-| `browser_navigate` | Open a URL and wait for it to load; also `back`, `forward`, `reload` |
+| `browser_navigate` | Open a URL and wait until the page has settled (single-page apps included); also `back`, `forward`, `reload` |
 | `browser_snapshot` | Outline of the page (roles, names, values, states) with refs for every control |
 | `browser_get_text` | The page as readable Markdown, secrets redacted |
 | `browser_find` | Find elements by visible text, label, placeholder or CSS selector |
-| `browser_click` | Real mouse click by ref, selector or coordinates; right and double click, modifiers |
+| `browser_click` | Real mouse click by ref, selector or coordinates; right and double click, modifiers; can close a popup that covers the target first |
 | `browser_type` | Type into a field, optionally press Enter |
 | `browser_fill_form` | Fill text fields, selects, checkboxes and radios in one call |
 | `browser_select_option` | Pick options in a `<select>` |
@@ -166,6 +166,9 @@ MCP clients see these as the `periscope` server. Element refs like `e12` come fr
 | `browser_resize` | Emulate mobile, tablet or custom viewport sizes |
 | `browser_handle_dialog` | Accept or dismiss `alert`, `confirm` and `prompt` dialogs |
 | `browser_highlight` | Point at an element to show the user where something is |
+| `browser_watch` | Wait, for minutes, until the URL changes, text or an element appears or goes away, a tab opens, or the user clicks Done on a card; in short calls the agent repeats with a watch id |
+| `browser_send_secret` | Send a value from the page (an API token, a password field) to a local command you set up, after you approve; the agent never sees it. Off until you add a destination |
+| `browser_upload_file` | Put a file from a folder you allowed on the page's file input, after you approve it. Off until you add a folder |
 | `browser_handoff` | Ask the user to do something (sign in, MFA) and wait for them. Can be turned off in Settings |
 
 ---
@@ -178,6 +181,7 @@ MCP clients see these as the `periscope` server. Element refs like `e12` come fr
 - **You can see which tabs each task uses.** Every Act task and every IDE workspace gets its own tab group, named after it and in its own colour; its name starts with a question mark while the agent waits for you and with a check mark once the task is done, when it also folds away. Drag a tab into a group to share it. Turn on **Let your AI agent use only its own group's tabs** in settings to keep an IDE agent inside its group.
 - **It works in the background.** The agent keeps working in tabs you are not looking at and in minimized windows, without bringing Chrome to the front.
 - **The agent does not enter passwords, payment details or one-time codes, or solve CAPTCHAs.** It hands those to you.
+- **Reaching your computer needs you, each time.** Handing a page's secret to a local command and uploading a local file are off until you set them up in Settings, and you approve every use in a Periscope window that pages and agents cannot reach. See [docs/security.md](docs/security.md).
 - Chrome shows its own "started debugging this browser" bar while an agent controls a tab. That is Chrome's safety notice and cannot be hidden.
 - Chrome does not allow extensions on `chrome://` pages or the Chrome Web Store; Periscope says so clearly instead of failing silently.
 

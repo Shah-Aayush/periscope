@@ -406,6 +406,69 @@
     return `${role}${name ? ` "${clean(name, 60)}"` : ""}`;
   }
 
+  // ── What covers a target ───────────────────────────────────────────────────
+  // When a click would land on something else (a coach mark, a modal, a cookie
+  // banner), say what that is and whether it has an obvious close control, so
+  // the agent can close it. These word lists are a safety guard, not a way of
+  // steering behaviour: they decide only what Periscope may close on its own.
+  // It never presses anything that accepts, allows or confirms, and it leaves
+  // consent and permission prompts entirely to the user or the agent.
+
+  function parentOf(n) { return n.parentElement ?? (n.getRootNode?.() instanceof ShadowRoot ? n.getRootNode().host : null); }
+  function composedContains(a, b) { for (let n = b; n; n = parentOf(n)) if (n === a) return true; return false; }
+
+  function isLayer(n) {
+    if (["dialog", "alertdialog", "tooltip"].includes(n.getAttribute?.("role")) || n.getAttribute?.("aria-modal") === "true" || n.tagName === "DIALOG") return true;
+    try { const p = getComputedStyle(n).position; return p === "fixed" || p === "sticky" || (p === "absolute" && Number(getComputedStyle(n).zIndex) > 0); } catch { return false; }
+  }
+
+  const CONSENT = /cookie|consent|gdpr|ccpa|privacy (settings|preferences|choices)|tracking|personal data|notifications?\b|location|camera|microphone|permission|age verification|terms of (service|use)/i;
+  const CONSENT_IDS = /onetrust|cookiebot|didomi|quantcast|trustarc|usercentrics|truste|cookie|consent|\bcmp\b|gdpr/i;
+  const CLOSE_NAME = /^\s*(close|dismiss|close dialog|close modal|close popup|close banner|close tour|close tooltip|[×✕✖╳xX])\s*$|\b(close|dismiss)\b/i;
+  const DISMISS_TEXT = /^\s*(skip|skip tour|end tour|not now|no thanks|no, thanks|maybe later|remind me later|later|got it|dismiss|close)\s*[.!]?\s*$/i;
+  const NEVER = /accept|allow|agree|consent|\bok\b|okay|\byes\b|confirm|continue|subscribe|sign ?up|sign ?in|log ?in|enable|turn on|buy|pay|purchase|delete|remove|submit|save|upgrade|start/i;
+
+  function closeControl(layer) {
+    let best = null;
+    const nodes = layer.querySelectorAll("button, [role=button], a, [aria-label], [title], [data-dismiss], [data-bs-dismiss], [class*=close], [class*=dismiss]");
+    for (const c of nodes) {
+      if (!isVisible(c)) continue;
+      const name = nameOf(c, roleOf(c) || "button") || "";
+      const hints = [c.getAttribute("aria-label"), c.getAttribute("title"), c.id, typeof c.className === "string" ? c.className : "", c.getAttribute("data-testid")].filter(Boolean).join(" ");
+      if (NEVER.test(name)) continue;
+      let score = 0;
+      if (CLOSE_NAME.test(name) || c.hasAttribute("data-dismiss") || c.hasAttribute("data-bs-dismiss") || /\b(close|dismiss)\b|close-?(button|btn|icon)|btn-?close|modal-?close/i.test(hints)) score = 2;
+      else if (DISMISS_TEXT.test(name)) score = 1;
+      if (!score) continue;
+      // The clickable control itself, not an icon inside it.
+      const clickable = c.closest("button, [role=button], a") ?? c;
+      if (!composedContains(layer, clickable)) continue;
+      if (!best || score > best.score) best = { score, el: clickable };
+    }
+    return best ? { label: describe(best.el), ref: refFor(best.el) } : null;
+  }
+
+  function coverInfo(el, hit) {
+    // The covering layer: the outermost positioned or dialog ancestor of what
+    // was hit that does not also contain the target.
+    let layer = hit;
+    for (let n = hit; n && n !== document.body && n !== document.documentElement; n = parentOf(n)) {
+      if (composedContains(n, el)) break;
+      if (isLayer(n)) layer = n;
+    }
+    const text = clean(layer.innerText ?? layer.textContent, 400);
+    const ids = [layer.id, typeof layer.className === "string" ? layer.className : "", layer.getAttribute?.("aria-label")].join(" ");
+    const consent = CONSENT.test(text) || CONSENT_IDS.test(ids);
+    const role = roleOf(layer) || (isLayer(layer) ? "overlay" : layer.tagName.toLowerCase());
+    const name = clean(layer.getAttribute?.("aria-label") || text, 60);
+    return {
+      label: `${role}${name ? ` "${name}"` : ""} [ref=${refFor(layer)}]`,
+      ref: refFor(layer),
+      close: closeControl(layer),
+      consent,
+    };
+  }
+
   function target({ ref, selector, scroll = true }) {
     const { el, error } = resolve({ ref, selector });
     if (error) return { ok: false, error };
@@ -415,11 +478,11 @@
     const off = frameOffset(el);
     const x = Math.round(off.x + r.left + Math.min(r.width / 2, r.width - 2));
     const y = Math.round(off.y + r.top + Math.min(r.height / 2, r.height - 2));
-    let coveredBy = null;
+    let coveredBy = null, cover = null;
     const hit = el.ownerDocument.elementFromPoint(x - off.x, y - off.y);
-    if (hit && hit !== el && !el.contains(hit) && !hit.contains(el) && hit.tagName !== "PERISCOPE-OVERLAY") {
+    if (hit && hit !== el && !composedContains(el, hit) && !composedContains(hit, el) && hit.tagName !== "PERISCOPE-OVERLAY") {
       // Label wrapping an input is fine; anything else is an overlay in the way.
-      if (!(hit.tagName === "LABEL" && hit.control === el)) coveredBy = describe(hit);
+      if (!(hit.tagName === "LABEL" && hit.control === el)) { cover = coverInfo(el, hit); coveredBy = cover.label; }
     }
     const editable = el.isContentEditable || ["INPUT", "TEXTAREA"].includes(el.tagName);
     return {
@@ -427,7 +490,7 @@
       rect: { x: Math.round(off.x + r.left), y: Math.round(off.y + r.top), width: Math.round(r.width), height: Math.round(r.height) },
       label: describe(el), tag: el.tagName, type: el.type ?? null, editable,
       disabled: !!el.disabled || el.getAttribute("aria-disabled") === "true",
-      coveredBy, ref: refFor(el),
+      coveredBy, cover, ref: refFor(el),
     };
   }
 
@@ -521,6 +584,143 @@
       function finish(ok) { obs.disconnect(); clearInterval(timer); resolveP({ ok, waitedMs: Date.now() - started }); }
       obs.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true });
     });
+  }
+
+  // ── Secret hand-over ───────────────────────────────────────────────────────
+  // The element that holds a value to hand to a local command. It must be
+  // visible on the page, so a hidden decoy cannot stand in for what the user
+  // sees outlined. The value itself goes only to the service worker.
+
+  // Where an element sits in its document, as a selector. Consoles often
+  // replace the value's element when "Show" is clicked; this finds the
+  // element in the same place afterwards.
+  function cssPath(el) {
+    if (el.getRootNode() !== el.ownerDocument) return null; // inside a shadow root
+    const parts = [];
+    for (let n = el; n && n.nodeType === 1 && n !== el.ownerDocument.documentElement; n = n.parentElement) {
+      if (n.id && el.ownerDocument.querySelectorAll(`#${CSS.escape(n.id)}`).length === 1) { parts.unshift(`#${CSS.escape(n.id)}`); break; }
+      const same = [...(n.parentElement?.children ?? [])].filter((c) => c.tagName === n.tagName);
+      parts.unshift(`${n.tagName.toLowerCase()}${same.length > 1 ? `:nth-of-type(${same.indexOf(n) + 1})` : ""}`);
+    }
+    return parts.join(" > ");
+  }
+
+  function secretElement({ ref, selector, path }) {
+    let { el, error } = resolve({ ref, selector });
+    if (error && ref && path) {
+      try { el = document.querySelector(path); error = el ? null : error; } catch {}
+    }
+    if (error) return { error };
+    // What the user sees outlined must be the element read: visible, in view
+    // once scrolled to, and not under something else (an off-screen or covered
+    // decoy is refused).
+    const refuse = `${describe(el)} is not visible on the page, so Periscope will not read a value from it.`;
+    if (!isVisible(el)) return { error: refuse };
+    el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+    const r = el.getBoundingClientRect();
+    const view = el.ownerDocument.defaultView;
+    if (r.right <= 0 || r.bottom <= 0 || r.left >= view.innerWidth || r.top >= view.innerHeight) return { error: refuse };
+    const cx = Math.min(Math.max(r.left + r.width / 2, 0), view.innerWidth - 1);
+    const cy = Math.min(Math.max(r.top + r.height / 2, 0), view.innerHeight - 1);
+    const hit = el.ownerDocument.elementFromPoint(cx, cy);
+    if (hit && hit !== el && !composedContains(el, hit) && !composedContains(hit, el) && hit.tagName !== "PERISCOPE-OVERLAY" && !(hit.tagName === "LABEL" && hit.control === el)) {
+      return { error: `${describe(el)} is covered by ${describe(hit)}, so Periscope will not read a value from it.` };
+    }
+    return { el };
+  }
+
+  function secretTarget({ ref, selector }) {
+    const { el, error } = secretElement({ ref, selector });
+    if (error) return { ok: false, error };
+    const r = el.getBoundingClientRect();
+    const off = frameOffset(el);
+    return {
+      ok: true, label: describe(el), password: el.tagName === "INPUT" && el.type === "password", path: cssPath(el),
+      rect: { x: Math.round(off.x + r.left), y: Math.round(off.y + r.top), width: Math.round(r.width), height: Math.round(r.height) },
+    };
+  }
+
+  function readSecret({ ref, selector, path }) {
+    const { el, error } = secretElement({ ref, selector, path });
+    if (error) return { ok: false, error };
+    const value = ["INPUT", "TEXTAREA"].includes(el.tagName) ? el.value : (el.innerText ?? el.textContent ?? "");
+    const v = String(value).trim();
+    if (!v) return { ok: false, error: `${describe(el)} is empty.` };
+    return { ok: true, value: v };
+  }
+
+  // ── File upload ────────────────────────────────────────────────────────────
+  // The agent may name the visible "Choose file" button or drop zone rather
+  // than the (usually hidden) <input type=file>; find the one input it means.
+
+  function fileInputFor(el) {
+    const isFile = (n) => n?.tagName === "INPUT" && n.type === "file";
+    if (isFile(el)) return el;
+    if (el.tagName === "LABEL" && isFile(el.control)) return el.control;
+    const within = [...el.querySelectorAll("input[type=file]")];
+    if (within.length === 1) return within[0];
+    if (within.length > 1) return { many: within.length };
+    let n = el.parentElement;
+    for (let i = 0; i < 4 && n && n !== document.body; i++, n = n.parentElement) {
+      const near = [...n.querySelectorAll("input[type=file]")];
+      if (near.length === 1) return near[0];
+      if (near.length > 1) return { many: near.length };
+    }
+    return null;
+  }
+
+  function fileTarget({ ref, selector }) {
+    const { el, error } = resolve({ ref, selector });
+    if (error) return { ok: false, error };
+    const input = fileInputFor(el);
+    if (!input) return { ok: false, error: `There is no file input at or near ${describe(el)}. Use browser_find with "input[type=file]" to find it.` };
+    if (input.many) return { ok: false, error: `${describe(el)} has ${input.many} file inputs near it. Pass the ref of the one you mean (browser_find "input[type=file]").` };
+    if (input.disabled) return { ok: false, error: `The file input for ${describe(el)} is disabled.` };
+    const shown = isVisible(el) ? el : input;
+    const r = shown.getBoundingClientRect();
+    const off = frameOffset(shown);
+    return {
+      ok: true, label: el === input ? describe(input) : `${describe(el)} (file input ${describe(input)})`,
+      inputRef: refFor(input), path: cssPath(input), accept: input.accept || "", multiple: input.multiple,
+      rect: { x: Math.round(off.x + r.left), y: Math.round(off.y + r.top), width: Math.round(r.width), height: Math.round(r.height) },
+    };
+  }
+
+  function setFile({ ref, path, name, mime, lastModified, b64 }) {
+    let { el } = resolve({ ref });
+    if (!el && path) { try { el = document.querySelector(path); } catch {} }
+    if (!el || el.tagName !== "INPUT" || el.type !== "file") return { ok: false, error: "The file input is no longer on the page (it changed or navigated). Find it again and retry." };
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const dt = new DataTransfer();
+    dt.items.add(new File([bytes], name, { type: mime, lastModified }));
+    el.files = dt.files;
+    // What a browser fires after the user picks a file.
+    el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    return { ok: true, count: el.files.length };
+  }
+
+  // One check for browser_watch: which of its page conditions hold right now.
+  // Text is matched case-insensitively against what is visible.
+  function watchCheck({ text, textGone, selector, selectorGone }) {
+    const out = {};
+    if (text || textGone) {
+      const body = (document.body?.innerText ?? "").toLowerCase();
+      if (text && body.includes(text.toLowerCase())) {
+        const hit = find({ query: text, limit: 1 }).matches[0];
+        out.text = hit ? hit.replace(/^- /, "").replace(/ at \(\d+, \d+\)$/, "") : true;
+      }
+      if (textGone && !body.includes(textGone.toLowerCase())) out.textGone = true;
+    }
+    const visible = (sel) => { try { return [...document.querySelectorAll(sel)].find(isVisible) ?? null; } catch { return null; } };
+    if (selector) { const el = visible(selector); if (el) out.selector = `${describe(el)} [ref=${refFor(el)}]`; }
+    if (selectorGone && !visible(selectorGone)) {
+      let valid = true; try { document.querySelector(selectorGone); } catch { valid = false; }
+      if (valid) out.selectorGone = true;
+    }
+    return out;
   }
 
   // Used only when chrome.debugger is unavailable (for example blocked by
@@ -636,6 +836,33 @@
       visibility: document.visibilityState, focused: document.hasFocus(),
       viewport: { width: innerWidth, height: innerHeight, dpr: devicePixelRatio },
       scroll: { x: Math.round(scrollX), y: Math.round(scrollY), height: document.documentElement.scrollHeight, width: document.documentElement.scrollWidth },
+    };
+  }
+
+  // ── Readiness ──────────────────────────────────────────────────────────────
+  // When the DOM last changed, so the service worker can tell a single-page
+  // app's empty shell from its finished content without fixed sleeps. Started
+  // at document_start; the callback only stores a timestamp. Periscope's own
+  // overlay host is ignored (its contents are in a closed shadow root anyway).
+
+  let lastMutation = performance.now();
+  try {
+    const isOverlay = (n) => n?.nodeName === "PERISCOPE-OVERLAY";
+    new MutationObserver((records) => {
+      for (const r of records) {
+        if (isOverlay(r.target)) continue;
+        if (r.type === "childList" && [...r.addedNodes, ...r.removedNodes].every(isOverlay)) continue;
+        lastMutation = performance.now();
+        return;
+      }
+    }).observe(document, { childList: true, subtree: true, characterData: true });
+  } catch {}
+
+  function readiness() {
+    return {
+      readyState: document.readyState,
+      sinceMutationMs: Math.round(performance.now() - lastMutation),
+      elements: document.body ? document.body.getElementsByTagName("*").length : 0,
     };
   }
 
@@ -824,7 +1051,7 @@
       return { ok: true };
     }
 
-    function handoff({ message, who: name }) {
+    function handoff({ message, who: name, doneLabel = "Continue" }) {
       if (name) who = name;
       ensure();
       clearTimeout(idleTimer);
@@ -837,8 +1064,9 @@
       card.setAttribute("aria-label", `${who} needs your help`);
       card.innerHTML = `<div class="eyebrow"></div><h2>Your turn</h2><p></p>
         <textarea></textarea>
-        <div class="row"><button type="button" class="secondary">Cancel</button><button type="button" class="primary">Continue</button></div>`;
+        <div class="row"><button type="button" class="secondary">Cancel</button><button type="button" class="primary"></button></div>`;
       card.querySelector("p").textContent = message;
+      card.querySelector(".primary").textContent = doneLabel === "Done" ? "Done" : "Continue";
       card.querySelector(".eyebrow").textContent = `${who} needs your help`;
       card.querySelector("textarea").placeholder = `Optional note for ${who}`;
       root.querySelector(".layer").appendChild(card);
@@ -854,6 +1082,9 @@
       handoffAnswer = { status: "waiting" };
       const finish = (status) => {
         handoffAnswer = { status, note: card.querySelector("textarea").value.trim() };
+        // Tell the service worker at once, so a navigation right after the
+        // click (the page reacting to what the user did) cannot lose it.
+        try { chrome.runtime.sendMessage({ type: "SL_CARD", answer: handoffAnswer }); } catch {}
         card.classList.remove("on");
         setTimeout(() => card.remove(), 250);
         pill.classList.remove("on");
@@ -881,7 +1112,7 @@
 
   globalThis.__periscope = {
     version: 1,
-    snapshot, find, getText, target, selectOption, prepareType, readValue, setChecked, fieldKind, waitFor, pageInfo,
+    snapshot, find, getText, target, selectOption, prepareType, readValue, setChecked, fieldKind, waitFor, pageInfo, readiness, watchCheck, secretTarget, readSecret, fileTarget, setFile,
     domClick, domType, domScroll, domSubmit, audit, nextFrame,
     overlay,
   };

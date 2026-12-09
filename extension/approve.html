@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Approve</title>
+  <link rel="stylesheet" href="sidebar.css">
+  <style>
+    body { padding: 20px; display: flex; flex-direction: column; gap: 16px; font-size: 14px; line-height: 20px; }
+    .eyebrow { margin: 0; font-size: 12px; color: var(--text-secondary); letter-spacing: .32px; }
+    h1 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; }
+    .kv { font-size: 14px; line-height: 20px; gap: 8px 16px; margin: 0; }
+    .kv dd { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 13px; }
+    .kv dd.plain { font-family: inherit; font-size: 14px; }
+    .note { margin: 0; padding: 12px; border-left: 3px solid var(--support-info); background: var(--notif-info-bg); color: var(--text-primary); font-size: 13px; }
+    .note.warn { border-left-color: var(--support-warning); background: var(--notif-warning-bg); }
+    .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: auto; }
+    .actions button { min-width: 120px; }
+    button[disabled] { opacity: .5; cursor: not-allowed; }
+  </style>
+</head>
+<body>
+  <!-- Filled in by approve.js from the service worker's request. Nothing on a
+       web page can reach this window, and agents cannot read or click it. -->
+  <p class="eyebrow" id="eyebrow"></p>
+  <h1 id="title">Checking the request…</h1>
+  <dl class="kv" id="rows"></dl>
+  <p class="note" id="note" hidden></p>
+  <div class="actions">
+    <button type="button" class="btn-secondary" id="deny">Deny</button>
+    <button type="button" class="btn-primary" id="approve" disabled>Approve</button>
+  </div>
+  <script src="approve.js"></script>
+</body>
+</html>

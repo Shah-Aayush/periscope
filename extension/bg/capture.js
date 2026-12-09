@@ -78,7 +78,7 @@ chrome.webRequest.onBeforeRequest.addListener((d) => {
   if (d.tabId < 0) return;
   if (inflight.size >= MAX_INFLIGHT) inflight.delete(inflight.keys().next().value);
   const entry = {
-    id: d.requestId, method: d.method, url: d.url, type: d.type, frameId: d.frameId,
+    id: d.requestId, tabId: d.tabId, method: d.method, url: d.url, type: d.type, frameId: d.frameId,
     ts: d.timeStamp, status: null, statusText: null, error: null, duration: null, fromCache: false,
     requestBody: requestBodySummary(d),
   };
@@ -134,6 +134,13 @@ chrome.webRequest.onErrorOccurred.addListener((d) => {
 }, FILTER);
 
 export function getNetwork(tabId) { return networkByTab.get(tabId) ?? []; }
+
+/** Requests of this tab that have not finished yet (for bg/ready.js). */
+export function inflightFor(tabId) {
+  const out = [];
+  for (const e of inflight.values()) if (e.tabId === tabId) out.push(e);
+  return out;
+}
 export function clearNetwork(tabId) { networkByTab.delete(tabId); }
 
 export function forgetTab(tabId) {
