@@ -40,6 +40,15 @@ export function startServer(port = 8765) {
   const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml" };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, `http://localhost:${port}`);
+    if (url.pathname === "/api/slow") {
+      // For single-page app fixtures: answers after ?ms= milliseconds.
+      const t = setTimeout(() => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ rows: [{ name: "staging-deploy", created: "2 Dec 2026" }, { name: "local-dev", created: "9 Dec 2026" }] }));
+      }, Math.min(Number(url.searchParams.get("ms")) || 0, 600000));
+      res.on("close", () => clearTimeout(t));
+      return;
+    }
     if (url.pathname === "/api/tickets") {
       if (req.method === "POST") {
         let body = "";

@@ -144,7 +144,7 @@ MCP clients see these as the `periscope` server. Element refs like `e12` come fr
 |---|---|
 | `browser_status` | Is the browser connected, which tab the agent is working in, is it paused |
 | `browser_tabs` | List, open, switch to or close tabs |
-| `browser_navigate` | Open a URL and wait for it to load; also `back`, `forward`, `reload` |
+| `browser_navigate` | Open a URL and wait until the page has settled (single-page apps included); also `back`, `forward`, `reload` |
 | `browser_snapshot` | Outline of the page (roles, names, values, states) with refs for every control |
 | `browser_get_text` | The page as readable Markdown, secrets redacted |
 | `browser_find` | Find elements by visible text, label, placeholder or CSS selector |

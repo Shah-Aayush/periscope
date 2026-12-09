@@ -13,6 +13,7 @@ import "../security.js";
 import * as cdp from "./cdp.js";
 import * as tasks from "./tasks.js";
 import * as capture from "./capture.js";
+import { waitForReady, countPending, readinessNote } from "./ready.js";
 
 const Sec = globalThis.PeriscopeSecurity;
 
@@ -193,6 +194,25 @@ async function waitForLoad(tabId, timeoutMs = 30000) {
     const t = setTimeout(done, timeoutMs);
     chrome.tabs.onUpdated.addListener(onUpd);
   });
+}
+
+/**
+ * Wait (at most capMs) until the page has settled: parsed, DOM quiet and no
+ * content request open. See bg/ready.js. Returns the note to put in front of
+ * what was read, "" when the page settled in time.
+ */
+const READ_CAP_MS = 5000;
+const NAVIGATE_CAP_MS = 8000;
+async function settle(tabId, capMs = READ_CAP_MS) {
+  const r = await waitForReady({
+    capMs,
+    probe: async () => {
+      if (cdp.pendingDialog(tabId)) return { blocked: true };
+      return runInPage(tabId, "readiness", {}, { timeoutMs: 1500 }).catch(() => null);
+    },
+    pending: () => countPending(capture.inflightFor(tabId), Date.now()),
+  });
+  return readinessNote(r);
 }
 
 // ── Running code in the page ─────────────────────────────────────────────────
@@ -422,8 +442,10 @@ const tools = {
       setWorkingTab(tab.id);
       if (front) await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
       await waitForLoad(tab.id);
+      const scriptable = !RESTRICTED.test(url) && !STORE.test(url);
+      const note = scriptable ? await settle(tab.id, NAVIGATE_CAP_MS) : "";
       const t = await chrome.tabs.get(tab.id);
-      return text(`Opened tab [${t.id}] ${t.title || ""} ${t.url || url}. It is now the working tab${front ? "" : " (in the background; the user is looking at another tab)"}.`);
+      return text(`Opened tab [${t.id}] ${t.title || ""} ${t.url || url}. It is now the working tab${front ? "" : " (in the background; the user is looking at another tab)"}.${note ? `\n${note}` : ""}`);
     }
     if (action === "select") {
       if (args.tabId == null) throw new ToolError("Pass tabId to select a tab.");
@@ -471,34 +493,39 @@ const tools = {
     else await chrome.tabs.update(tab.id, { url: normalizeUrl(target) });
     await sleep(150);
     await waitForLoad(tab.id);
-    const t = await chrome.tabs.get(tab.id);
+    let t = await chrome.tabs.get(tab.id);
     if (isBlocked(t.url, settings ?? (await getSettings()))) {
       throw new ToolError(`That page is on ${hostOf(t.url)}, which the user has blocked. Periscope will not read or act on it.`);
     }
-    return text(`Loaded "${t.title || "(untitled)"}" ${t.url}\nCall browser_snapshot to see the page.`);
+    const note = RESTRICTED.test(t.url || "") || STORE.test(t.url || "") ? "" : await settle(tab.id, NAVIGATE_CAP_MS);
+    t = await chrome.tabs.get(tab.id).catch(() => t); // single-page apps set the title late
+    return text(`Loaded "${t.title || "(untitled)"}" ${t.url}\n${note ? `${note}\n` : ""}Call browser_snapshot to see the page.`);
   },
 
   async browser_snapshot(args) {
     const tab = await resolveTab(args);
     assertScriptable(tab);
     setWorkingTab(tab.id);
+    const note = await settle(tab.id);
     const out = await runInPage(tab.id, "snapshot", { filter: args.filter ?? "all", maxChars: clampNum(args.maxChars, 1000, 200000, 20000) });
-    return text(`${out}\nTab id: ${tab.id}`);
+    return text(`${note ? `${note}\n` : ""}${out}\nTab id: ${tab.id}`);
   },
 
   async browser_get_text(args) {
     const tab = await resolveTab(args);
     assertScriptable(tab);
+    const note = await settle(tab.id);
     const out = await runInPage(tab.id, "getText", { maxChars: clampNum(args.maxChars, 1000, 300000, 30000) });
-    return text(out);
+    return text(`${note ? `${note}\n` : ""}${out}`);
   },
 
   async browser_find(args) {
     const tab = await resolveTab(args);
     assertScriptable(tab);
+    const note = await settle(tab.id);
     const { matches, total } = await runInPage(tab.id, "find", { query: args.query, limit: clampNum(args.limit, 1, 100, 20) });
-    if (!matches.length) return text(`Nothing on the page matches "${args.query}".`);
-    return text(`${total} match${total === 1 ? "" : "es"} for "${args.query}"${total > matches.length ? ` (showing ${matches.length})` : ""}:\n${matches.join("\n")}`);
+    if (!matches.length) return text(`${note ? `${note}\n` : ""}Nothing on the page matches "${args.query}".`);
+    return text(`${note ? `${note}\n` : ""}${total} match${total === 1 ? "" : "es"} for "${args.query}"${total > matches.length ? ` (showing ${matches.length})` : ""}:\n${matches.join("\n")}`);
   },
 
   async browser_click(args) {

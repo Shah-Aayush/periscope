@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Console (loading)</title>
+  <style>body { font-family: system-ui, sans-serif; margin: 32px; } .spinner { color: #6f6f6f; }</style>
+</head>
+<body>
+  <!-- A single-page app: an empty shell that fills itself in after its API answers.
+       ?ms=<n> sets how long the API takes; ?hang=1 makes it never answer. -->
+  <div id="app"><p class="spinner">Loading…</p></div>
+  <script>
+    const q = new URLSearchParams(location.search);
+    const ms = Number(q.get("ms") ?? 1500);
+    fetch(`/api/slow?ms=${q.get("hang") ? 600000 : ms}`).then((r) => r.json()).then((data) => {
+      document.title = "Console";
+      document.getElementById("app").innerHTML = `<h1>Auth tokens</h1>
+        <table><tr><th>Name</th><th>Created</th></tr>${data.rows.map((r) => `<tr><td>${r.name}</td><td>${r.created}</td></tr>`).join("")}</table>
+        <button type="button">Create token</button>`;
+    });
+  </script>
+</body>
+</html>

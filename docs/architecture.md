@@ -45,6 +45,10 @@ Periscope has four parts. Only the extension does real work; the others move mes
 - `bg/tools.js` implements every tool once. MCP calls arrive with `source: "ide"`, panel calls with `source: "panel"`; access rules (pause, agent access level, blocked sites) are checked in one place, and every call is recorded in the activity log.
 - The "working tab" is the tab the last tool used, falling back to the active tab of the focused window. It survives service worker restarts via `chrome.storage.session`.
 
+### Readiness (`bg/ready.js`)
+
+Navigate and every read (snapshot, text, find) first wait for the page to settle, so a single-page app's empty shell is not read as the page. Ready means: the document is parsed, the DOM has had no added, removed or changed nodes for 500 ms (`content-agent.js` records when it last changed, from `document_start`, ignoring Periscope's own overlay), and none of the tab's fetch, XHR, script or document requests that started in the last 10 s is still open (`capture.js` knows them from `webRequest`; older ones are polling or streams). This is Playwright's "no network connections for at least 500 ms" idea, with long-lived connections tolerated as Puppeteer's `networkidle2` does. A page whose requests are done but whose DOM keeps changing (a clock, a feed) is read after 1.5 s. The wait ends at 5 s (8 s after navigating) whatever happens, and the result then says the page was still loading, with element and open-request counts. An idle page answers on the first check.
+
 ### Page runtime (`content-agent.js`)
 
 Runs in the extension's isolated world, so page scripts cannot see or tamper with it. It exposes `globalThis.__periscope`, which the service worker calls with `chrome.scripting.executeScript`. Tabs opened before the extension was installed get it injected on first use.

@@ -40,6 +40,7 @@ Everything Periscope does, with a one-line way to show it. Use it as a checklist
 | **Test a flow** | Fills forms, clicks, presses keys, drags, handles dialogs, resizes to mobile, waits for results | "Create a ticket on the playground and check it appears in the list" |
 | **Point things out** | Highlights an element on the page with a label | "Highlight the button that fails" |
 | **Hand-off** | For sign-in, MFA or a CAPTCHA, the agent shows a "Your turn" card and waits for you | "Sign in to the portal; hand it to me when you need my password" |
+| **Reads wait for the page** | Navigating and reading (snapshot, text, find) wait until the page has settled: parsed, no DOM changes for half a second and none of its own requests still open, at most 5 s (8 s after navigating). An app that is still loading says so ("still loading after 5 s, 12 elements so far") instead of looking empty | "Open the playground's /spa/ page and list the tokens": the first read already has the table |
 | **Tab groups** | Each IDE workspace gets its own tab group, named after the project. Drag a tab in to share it; optionally the agent may use only its group's tabs | Settings: "Let your AI agent use only its own group's tabs" |
 
 ## Safety and control

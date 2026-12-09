@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.13.0
+
+- **Reads wait until the page is ready.** On a single-page app the first read after opening a page used to come back nearly empty: the shell had loaded, the content had not. Navigating, and every read (snapshot, page text, find), now waits until the page has settled: parsed, no changes for half a second and none of its own requests still open. The wait is at most 5 seconds (8 after navigating); a page that is still loading by then is read anyway, with a plain note such as "still loading after 5 s (12 elements so far, 1 request still open)". A page that is already idle answers at once.
+
 ## 5.12.1
 
 - **Bob Shell runs read-only.** Ask and Act only need text back, since Periscope carries out the steps of an Act task itself. Each `bob run` now uses ask mode with the edit, command, browser and sub-agent tools turned off, so text on a page cannot get the model to change your files or run commands. Its reasoning no longer shows up in the answer.

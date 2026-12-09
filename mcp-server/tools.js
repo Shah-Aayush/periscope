@@ -39,7 +39,7 @@ const TOOLS = [
   },
   {
     name: "browser_navigate",
-    description: "Go to a URL in the working tab and wait for it to load. Also accepts \"back\", \"forward\" and \"reload\".",
+    description: "Go to a URL in the working tab and wait until the page has settled (loaded, DOM quiet, its own requests done; at most 8 s). Also accepts \"back\", \"forward\" and \"reload\".",
     inputSchema: {
       type: "object",
       properties: { url: { type: "string" }, tabId },
@@ -49,7 +49,7 @@ const TOOLS = [
   },
   {
     name: "browser_snapshot",
-    description: "Accessibility-style outline of the page: roles, names, values and states, with a ref (e.g. e12) on every element you can act on. The best way to understand a page before clicking or typing. Refs stay valid until the page navigates.",
+    description: "Accessibility-style outline of the page: roles, names, values and states, with a ref (e.g. e12) on every element you can act on. The best way to understand a page before clicking or typing. Refs stay valid until the page navigates. Like every read, it first waits (at most 5 s) for the page to settle, and says so if it had not.",
     inputSchema: {
       type: "object",
       properties: {

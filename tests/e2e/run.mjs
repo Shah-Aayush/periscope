@@ -66,6 +66,23 @@ try {
     return t.split("\n")[1];
   });
 
+  console.log("\nPage readiness");
+  await check("reads right after navigate wait for a single-page app's content", async () => {
+    const nav = textOf(await mcp.callTool({ name: "browser_navigate", arguments: { url: `${BASE}/spa/?ms=1500` } }));
+    expect(nav.includes('"Console"') && !nav.includes("Note:"), `navigate returned before the app rendered: ${nav}`);
+    // A second load, then read at once: the read itself must wait too.
+    await mcp.callTool({ name: "browser_evaluate", arguments: { expression: "location.reload()" } });
+    const t = textOf(await mcp.callTool({ name: "browser_get_text", arguments: {} }));
+    expect(t.includes("staging-deploy") && !t.includes("Note:"), t.slice(0, 400));
+  });
+
+  await check("a page that never settles says so instead of reading empty", async () => {
+    const started = Date.now();
+    const nav = textOf(await mcp.callTool({ name: "browser_navigate", arguments: { url: `${BASE}/spa/?hang=1` } }));
+    expect(/still loading after \d+(\.\d)? s \(\d+ elements? so far, 1 request still open\)/.test(nav), nav);
+    expect(Date.now() - started < 15000, `took ${Date.now() - started}ms`);
+  });
+
   console.log("\nNavigation and reading");
   await check("browser_navigate loads the playground", async () => {
     const r = await mcp.callTool({ name: "browser_navigate", arguments: { url: `${BASE}/playground/` } });

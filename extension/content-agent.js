@@ -639,6 +639,33 @@
     };
   }
 
+  // ── Readiness ──────────────────────────────────────────────────────────────
+  // When the DOM last changed, so the service worker can tell a single-page
+  // app's empty shell from its finished content without fixed sleeps. Started
+  // at document_start; the callback only stores a timestamp. Periscope's own
+  // overlay host is ignored (its contents are in a closed shadow root anyway).
+
+  let lastMutation = performance.now();
+  try {
+    const isOverlay = (n) => n?.nodeName === "PERISCOPE-OVERLAY";
+    new MutationObserver((records) => {
+      for (const r of records) {
+        if (isOverlay(r.target)) continue;
+        if (r.type === "childList" && [...r.addedNodes, ...r.removedNodes].every(isOverlay)) continue;
+        lastMutation = performance.now();
+        return;
+      }
+    }).observe(document, { childList: true, subtree: true, characterData: true });
+  } catch {}
+
+  function readiness() {
+    return {
+      readyState: document.readyState,
+      sinceMutationMs: Math.round(performance.now() - lastMutation),
+      elements: document.body ? document.body.getElementsByTagName("*").length : 0,
+    };
+  }
+
   // ── Overlay: cursor, glow, highlight, hand-off ─────────────────────────────
 
   const overlay = (() => {
@@ -881,7 +908,7 @@
 
   globalThis.__periscope = {
     version: 1,
-    snapshot, find, getText, target, selectOption, prepareType, readValue, setChecked, fieldKind, waitFor, pageInfo,
+    snapshot, find, getText, target, selectOption, prepareType, readValue, setChecked, fieldKind, waitFor, pageInfo, readiness,
     domClick, domType, domScroll, domSubmit, audit, nextFrame,
     overlay,
   };
