@@ -327,6 +327,22 @@ const TOOLS = [
     annotations: { readOnlyHint: false, destructiveHint: false },
   },
   {
+    name: "browser_send_secret",
+    description: "Hand a value shown on the page (an API token, a password field) straight to a local command the user set up in Periscope settings, without you seeing it. The user approves each time. Returns only whether it was delivered and its length. Off until the user adds a destination.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...target,
+        destination: { type: "string", description: "Name of a destination from the user's settings." },
+        name: { type: "string", description: "Label for the value (e.g. PLIVO_AUTH_TOKEN), for destinations that take one." },
+        revealRef: { type: "string", description: "Ref of a Show button to click before reading and again after." },
+        tabId,
+      },
+      required: ["destination"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true },
+  },
+  {
     name: "browser_handoff",
     description: "Pause and ask the user to do something in the browser themselves (sign in, pass MFA or a CAPTCHA, choose a file, confirm a purchase). Shows a card on the page and waits until they click Continue. Returns their optional note. If the user turned off hand-off cards in Periscope settings, it returns an error at once and shows nothing; then ask the user in chat instead.",
     inputSchema: {
@@ -343,6 +359,7 @@ const TOOLS = [
 ];
 
 const TOOL_TIMEOUTS = {
+  browser_send_secret: 200000, // the user's approval (up to 2 min) and the command (up to 30 s)
   browser_watch: 65000,
   browser_handoff: 610000,
   browser_wait_for: 45000,

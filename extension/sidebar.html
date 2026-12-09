@@ -201,6 +201,21 @@
         </div>
       </section>
 
+      <section class="group" id="secret-group">
+        <h3>Secret hand-over</h3>
+        <p class="helper" data-t="Commands on this computer that {agent} may send a value from a page to, such as an API token, after you approve each one. The value goes to the command's input; the agent never sees it. With none here, this is off.">Commands on this computer that agents may send a value from a page to, such as an API token, after you approve each one. The value goes to the command's input; the agent never sees it. With none here, this is off.</p>
+        <ul class="chips memory" id="dest-list"></ul>
+        <div class="inline-form">
+          <label class="sr-only" for="dest-name">Destination name</label>
+          <input id="dest-name" type="text" placeholder="Name, e.g. keychain" maxlength="40">
+          <label class="sr-only" for="dest-cmd">Command</label>
+          <input id="dest-cmd" type="text" placeholder="Command, e.g. gh secret set {name}" spellcheck="false">
+          <button type="button" class="btn-secondary sm" id="dest-add">Add</button>
+        </div>
+        <p class="helper">Use {name} where the agent may put a label such as API_TOKEN. The command runs without a shell, and its output is thrown away. Do not add a command that prints or saves its input where the agent can read it.</p>
+        <p class="helper form-error" id="dest-error" role="alert" hidden></p>
+      </section>
+
       <section class="group">
         <h3>Memory</h3>
         <p class="helper">Stored only in this browser. Sent to the chat CLI with your questions so it can use them.</p>

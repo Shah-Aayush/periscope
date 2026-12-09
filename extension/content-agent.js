@@ -586,6 +586,69 @@
     });
   }
 
+  // ── Secret hand-over ───────────────────────────────────────────────────────
+  // The element that holds a value to hand to a local command. It must be
+  // visible on the page, so a hidden decoy cannot stand in for what the user
+  // sees outlined. The value itself goes only to the service worker.
+
+  // Where an element sits in its document, as a selector. Consoles often
+  // replace the value's element when "Show" is clicked; this finds the
+  // element in the same place afterwards.
+  function cssPath(el) {
+    if (el.getRootNode() !== el.ownerDocument) return null; // inside a shadow root
+    const parts = [];
+    for (let n = el; n && n.nodeType === 1 && n !== el.ownerDocument.documentElement; n = n.parentElement) {
+      if (n.id && el.ownerDocument.querySelectorAll(`#${CSS.escape(n.id)}`).length === 1) { parts.unshift(`#${CSS.escape(n.id)}`); break; }
+      const same = [...(n.parentElement?.children ?? [])].filter((c) => c.tagName === n.tagName);
+      parts.unshift(`${n.tagName.toLowerCase()}${same.length > 1 ? `:nth-of-type(${same.indexOf(n) + 1})` : ""}`);
+    }
+    return parts.join(" > ");
+  }
+
+  function secretElement({ ref, selector, path }) {
+    let { el, error } = resolve({ ref, selector });
+    if (error && ref && path) {
+      try { el = document.querySelector(path); error = el ? null : error; } catch {}
+    }
+    if (error) return { error };
+    // What the user sees outlined must be the element read: visible, in view
+    // once scrolled to, and not under something else (an off-screen or covered
+    // decoy is refused).
+    const refuse = `${describe(el)} is not visible on the page, so Periscope will not read a value from it.`;
+    if (!isVisible(el)) return { error: refuse };
+    el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+    const r = el.getBoundingClientRect();
+    const view = el.ownerDocument.defaultView;
+    if (r.right <= 0 || r.bottom <= 0 || r.left >= view.innerWidth || r.top >= view.innerHeight) return { error: refuse };
+    const cx = Math.min(Math.max(r.left + r.width / 2, 0), view.innerWidth - 1);
+    const cy = Math.min(Math.max(r.top + r.height / 2, 0), view.innerHeight - 1);
+    const hit = el.ownerDocument.elementFromPoint(cx, cy);
+    if (hit && hit !== el && !composedContains(el, hit) && !composedContains(hit, el) && hit.tagName !== "PERISCOPE-OVERLAY" && !(hit.tagName === "LABEL" && hit.control === el)) {
+      return { error: `${describe(el)} is covered by ${describe(hit)}, so Periscope will not read a value from it.` };
+    }
+    return { el };
+  }
+
+  function secretTarget({ ref, selector }) {
+    const { el, error } = secretElement({ ref, selector });
+    if (error) return { ok: false, error };
+    const r = el.getBoundingClientRect();
+    const off = frameOffset(el);
+    return {
+      ok: true, label: describe(el), password: el.tagName === "INPUT" && el.type === "password", path: cssPath(el),
+      rect: { x: Math.round(off.x + r.left), y: Math.round(off.y + r.top), width: Math.round(r.width), height: Math.round(r.height) },
+    };
+  }
+
+  function readSecret({ ref, selector, path }) {
+    const { el, error } = secretElement({ ref, selector, path });
+    if (error) return { ok: false, error };
+    const value = ["INPUT", "TEXTAREA"].includes(el.tagName) ? el.value : (el.innerText ?? el.textContent ?? "");
+    const v = String(value).trim();
+    if (!v) return { ok: false, error: `${describe(el)} is empty.` };
+    return { ok: true, value: v };
+  }
+
   // One check for browser_watch: which of its page conditions hold right now.
   // Text is matched case-insensitively against what is visible.
   function watchCheck({ text, textGone, selector, selectorGone }) {
@@ -996,7 +1059,7 @@
 
   globalThis.__periscope = {
     version: 1,
-    snapshot, find, getText, target, selectOption, prepareType, readValue, setChecked, fieldKind, waitFor, pageInfo, readiness, watchCheck,
+    snapshot, find, getText, target, selectOption, prepareType, readValue, setChecked, fieldKind, waitFor, pageInfo, readiness, watchCheck, secretTarget, readSecret,
     domClick, domType, domScroll, domSubmit, audit, nextFrame,
     overlay,
   };

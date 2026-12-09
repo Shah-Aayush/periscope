@@ -12,6 +12,7 @@ import * as native from "./bg/native.js";
 import * as tools from "./bg/tools.js";
 import * as capture from "./bg/capture.js";
 import * as cdp from "./bg/cdp.js";
+import * as approvals from "./bg/approvals.js";
 
 // ── Side panel ───────────────────────────────────────────────────────────────
 
@@ -24,6 +25,7 @@ function broadcast(msg) {
 }
 
 native.onNativeState((s) => broadcast({ type: "native_state", state: s }));
+tools.configureHost({ request: native.hostRequest });
 
 // ── Desktop notifications ────────────────────────────────────────────────────
 // For things the user would otherwise miss: a task finished or waiting while
@@ -189,6 +191,7 @@ async function handlePanelMessage(port, msg) {
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id) return false;
+  if (msg.type === "APPROVAL_GET" || msg.type === "APPROVAL_DECIDE") return approvals.handleMessage(msg, sender, sendResponse);
   if (msg.type === "SL_CONSOLE" && sender.tab) {
     for (const e of msg.entries ?? []) capture.addConsole(sender.tab.id, e);
     return false;

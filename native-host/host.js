@@ -28,12 +28,21 @@
  *   ext  -> host     { type: "HELLO", info }
  *   ext  -> host     { id, type: "chat", prompt, session?, fullPrompt? }   session: conversation key; fullPrompt: sent instead when that session is new
  *   ext  -> host     { type: "chat_end", session }           that conversation is over
+ *   ext  -> host     { id, type: "secret_deliver", argv, value }   approved by the user; reply { ok, chars } or { ok: false, reason }
+ *   ext  -> host     { id, type: "file_check", path, roots }       reply { ok, name, size, mime, id, ... } or { ok: false, reason }
+ *   ext  -> host     { id, type: "file_read", path, roots, fileId } approved; "file_chunk" { id, data } messages, then the reply
+ *   host -> ext      { id, type: "reply", result }
+ *
+ * The secret and file messages come only from the extension (Chrome native
+ * messaging), never from the bridge socket, and nothing about their values is
+ * ever logged.
  */
 
 const fs = require("fs");
 const net = require("net");
 const { bridgePath, stateDir, logPath } = require("../shared/bridge-path");
 const { resolveChat, runChatSession, warmChat, endChat, checkChat, describeChat, shellEnvReady, BRAND } = require("./chat");
+const handover = require("./handover");
 
 const HOST_VERSION = "5.13.0";
 const PIPE_PATH = bridgePath();
@@ -127,6 +136,25 @@ function handleWarmup({ id }) {
     if (r.ok) sendToExtension({ id, type: "warmup_done", elapsed, version: `${chat.backend.label} ${r.version}`.trim() });
     else sendToExtension({ id, type: "warmup_error", elapsed, text: r.error });
   }));
+}
+
+// ── Secret hand-over and file upload (see handover.js) ──────────────────────
+
+async function handleSecret({ id, argv, value }) {
+  // The command runs with the user's login-shell environment, like the chat CLI.
+  const env = { ...process.env, ...(await shellEnvReady()) };
+  const result = await handover.deliverSecret({ argv, value }, env);
+  log(`secret hand-over: ${result.ok ? `delivered ${result.chars} characters` : "not delivered"}`); // never the value or the command's output
+  sendToExtension({ id, type: "reply", result });
+}
+
+function handleFileCheck({ id, path: p, roots }) {
+  sendToExtension({ id, type: "reply", result: handover.checkFile({ path: p, roots }) });
+}
+
+function handleFileRead({ id, path: p, roots, fileId }) {
+  const result = handover.readApprovedFile({ path: p, roots, id: fileId }, (data) => sendToExtension({ id, type: "file_chunk", data }));
+  sendToExtension({ id, type: "reply", result });
 }
 
 // ── Bridge server ────────────────────────────────────────────────────────────
@@ -281,6 +309,9 @@ readExtensionMessages((msg) => {
     case "abort": return handleAbort(msg);
     case "chat_end": return handleChatEnd(msg);
     case "warmup": return handleWarmup(msg);
+    case "secret_deliver": return handleSecret(msg);
+    case "file_check": return handleFileCheck(msg);
+    case "file_read": return handleFileRead(msg);
     case "HELLO":
       extensionInfo = { ...extensionInfo, ...(msg.info || {}) };
       log("extension hello:", JSON.stringify(extensionInfo));

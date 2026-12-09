@@ -122,6 +122,8 @@ async function onMessage(msg) {
   const cb = pending.get(msg.id);
   if (!cb) return;
   switch (msg.type) {
+    case "reply": pending.delete(msg.id); cb.onReply?.(msg.result); break;
+    case "file_chunk": cb.onData?.(msg.data); break;
     case "chunk": cb.onChunk?.(msg.text); break;
     case "status": cb.onStatus?.(msg.text); break;
     case "warmup_status": cb.onStatus?.(msg.elapsed); break;
@@ -170,4 +172,24 @@ export function checkChat(handlers) {
   pending.set(id, handlers);
   p.postMessage({ id, type: "warmup" });
   return id;
+}
+
+/**
+ * One request to the helper that answers with { id, type: "reply", result }
+ * (secret hand-over, file checks and reads). onData gets "file_chunk" data.
+ * Resolves null when the helper is not connected or does not answer in time.
+ */
+export function hostRequest(msg, { onData, timeoutMs = 60000 } = {}) {
+  return new Promise((resolve) => {
+    const p = connect();
+    if (!p || !state.connected) { resolve(null); return; }
+    const id = ++reqId;
+    const timer = setTimeout(() => { pending.delete(id); resolve(null); }, timeoutMs);
+    pending.set(id, {
+      onReply: (r) => { clearTimeout(timer); resolve(r ?? null); },
+      onData,
+      onError: () => { clearTimeout(timer); pending.delete(id); resolve(null); },
+    });
+    try { p.postMessage({ ...msg, id }); } catch { clearTimeout(timer); pending.delete(id); resolve(null); }
+  });
 }

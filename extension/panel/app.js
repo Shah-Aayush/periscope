@@ -13,6 +13,7 @@ import { runAgent, ACTING } from "./agent.js";
 import { FOLLOW_UP_RULE, formatConversation, conversationSection } from "./conversation.js";
 import * as memory from "./memory.js";
 import * as history from "./history.js";
+import { parseCommandLine, validDestination, DEST_NAME_RE } from "../bg/handover.js";
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -1059,6 +1060,7 @@ function describeAction(tool, args = {}, label = "") {
     case "browser_tabs": return args.action === "new" ? `Open ${args.url ?? "a new tab"}` : args.action === "close" ? `Close tab ${args.tabId}` : `Tabs: ${args.action ?? "list"}`;
     case "browser_handle_dialog": return `${args.accept === false ? "Dismiss" : "Accept"} the dialog`;
     case "browser_handoff": return "Ask you to take over";
+    case "browser_send_secret": return `Send a value to ${args.destination ?? "a command"}`;
     case "browser_watch": return args.message ? "Wait for you" : "Watch for a change";
     case "browser_console": return "Check the console";
     case "browser_network": return "Check network requests";
@@ -1344,6 +1346,7 @@ function renderSettings() {
   if (document.activeElement !== $("#set-steps")) $("#set-steps").value = String(s.maxSteps ?? 60);
   renderMemory();
   renderHistory();
+  $("#dest-list").innerHTML = (s.secretDestinations ?? []).map((d) => `<li><span><strong>${esc(d.name)}</strong><br><code>${esc(d.argv.map(quoteArg).join(" "))}</code></span><button type="button" data-undest="${esc(d.name)}" aria-label="Remove ${esc(d.name)}">${icon("close", 12)}</button></li>`).join("");
   $("#blocked-list").innerHTML = (s.blockedSites ?? []).map((h) => `<li>${esc(h)}<button type="button" data-unblock="${esc(h)}" aria-label="Unblock ${esc(h)}">${icon("close", 12)}</button></li>`).join("");
   const link = (url, text) => `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(text)}</a>`;
   const c = state.credit;
@@ -1401,6 +1404,25 @@ $("#block-current").addEventListener("click", () => { try { addBlocked(new URL(s
 $("#blocked-list").addEventListener("click", (e) => {
   const b = e.target.closest("[data-unblock]"); if (!b) return;
   saveSetting({ blockedSites: (state.settings.blockedSites ?? []).filter((h) => h !== b.dataset.unblock) });
+});
+// Secret hand-over destinations: { name, argv }, edited only here, by the user.
+const quoteArg = (a) => (/^[\w@%+=:,./~{}-]+$/.test(a) ? a : `'${a.replace(/'/g, "'\\''")}'`);
+function formError(id, msg) { const el = $(id); el.textContent = msg; el.hidden = !msg; }
+$("#dest-add").addEventListener("click", () => {
+  const name = $("#dest-name").value.trim();
+  let argv;
+  try { argv = parseCommandLine($("#dest-cmd").value); } catch (e) { formError("#dest-error", e.message); return; }
+  const d = { name, argv };
+  if (!DEST_NAME_RE.test(name)) return formError("#dest-error", "Give it a short name: letters, digits, spaces, dot, dash or underscore.");
+  if (!validDestination(d)) return formError("#dest-error", "Enter the command to run, starting with the program (a name on your PATH or a full path).");
+  const list = (state.settings.secretDestinations ?? []).filter((x) => x.name.toLowerCase() !== name.toLowerCase());
+  saveSetting({ secretDestinations: [...list, d] });
+  $("#dest-name").value = ""; $("#dest-cmd").value = ""; formError("#dest-error", "");
+});
+$("#dest-cmd").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#dest-add").click(); });
+$("#dest-list").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-undest]"); if (!b) return;
+  saveSetting({ secretDestinations: (state.settings.secretDestinations ?? []).filter((d) => d.name !== b.dataset.undest) });
 });
 $("#reconnect").addEventListener("click", () => { state.chat.checked = false; send({ type: "reconnect" }); });
 $("#check-chat").addEventListener("click", () => { state.chat.checked = false; renderSettings(); send({ type: "check_chat" }); });

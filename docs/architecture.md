@@ -53,6 +53,10 @@ Navigate and every read (snapshot, text, find) first wait for the page to settle
 
 `browser_watch` waits for a change for minutes, but MCP clients give up on a call after about a minute (60 s is the MCP TypeScript SDK's default request timeout). So the watch lives in the service worker for as long as the agent asked (`forMinutes`), and each call waits on it for one slice of at most 50 s. A slice with no change returns "Still waiting" and the watch id; the next call with the id carries on. A one-second tick keeps checking between calls and keeps what it saw, and `tabs.onUpdated` records URLs the tab passed through, so a change that comes and goes between two calls is still reported. Every condition is a comparison with the state when the watch was armed (URL, newest tab id, the card's answer), so watch definitions are saved to session storage and survive a service worker restart. The card's Done and Cancel buttons message the service worker as soon as they are clicked, so a navigation right after cannot lose the answer.
 
+### Approvals (`bg/approvals.js`, `approve.html`)
+
+Tools that reach the local machine (`browser_send_secret`, `browser_upload_file`) ask the user each time in a popup window of the extension's own, which pages cannot touch and every tool refuses to act on. The helper does the local part (`native-host/handover.js`): it runs a destination command without a shell and with its output discarded, or checks and reads a file inside the allowed folders. These requests travel only on the native messaging channel, never on the MCP bridge socket. The threat model is in [security.md](security.md).
+
 ### Page runtime (`content-agent.js`)
 
 Runs in the extension's isolated world, so page scripts cannot see or tamper with it. It exposes `globalThis.__periscope`, which the service worker calls with `chrome.scripting.executeScript`. Tabs opened before the extension was installed get it injected on first use.
