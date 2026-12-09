@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Overlays</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 32px; }
+    section { position: relative; height: 140px; margin-bottom: 24px; border: 1px solid #c6c6c6; padding: 16px; }
+    .coach { position: absolute; inset: 8px; background: #fff; border: 2px solid #0f62fe; z-index: 10; padding: 12px; }
+    .banner { position: fixed; left: 0; right: 0; bottom: 0; height: 160px; background: #262626; color: #fff; padding: 16px; z-index: 20; }
+    .modal { position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 30; display: grid; place-items: center; }
+    .modal div { background: #fff; padding: 24px; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <!-- Each case: a target button and something covering it. ?case=<name> shows one. -->
+  <section id="tour-case">
+    <button type="button" id="save" onclick="this.textContent='Saved'">Save</button>
+    <div class="coach" id="coach" role="dialog" aria-label="New: shortcuts">
+      <p>New: press K to search anything.</p>
+      <button type="button" onclick="start()">Start tour</button>
+      <button type="button" aria-label="Close" onclick="document.getElementById('coach').remove()">×</button>
+    </div>
+  </section>
+
+  <section id="gotit-case">
+    <button type="button" id="export" onclick="this.textContent='Exported'">Export</button>
+    <div class="coach" id="tip">
+      <p>Tip: exports now include archived rows.</p>
+      <button type="button" onclick="start()">Start tour</button>
+      <button type="button" onclick="document.getElementById('tip').remove()">Got it</button>
+    </div>
+  </section>
+
+  <button type="button" id="checkout" style="position: fixed; bottom: 40px; left: 40px; z-index: 1;" onclick="this.textContent='Checked out'">Checkout</button>
+  <div class="banner" id="cookies" hidden>
+    <p>We use cookies to improve your experience.</p>
+    <button type="button" onclick="accepted()">Accept all</button>
+    <button type="button" aria-label="Close" onclick="document.getElementById('cookies').remove()">×</button>
+  </div>
+
+  <div class="modal" id="modal" hidden><div><p>Your session will expire soon.</p></div></div>
+
+  <p id="log"></p>
+  <script>
+    const q = new URLSearchParams(location.search).get("case");
+    function start() { document.getElementById("log").textContent = "Tour started"; }
+    function accepted() { document.getElementById("log").textContent = "Cookies accepted"; }
+    if (q === "cookies") document.getElementById("cookies").hidden = false;
+    if (q === "modal") {
+      const m = document.getElementById("modal");
+      m.hidden = false;
+      addEventListener("keydown", (e) => { if (e.key === "Escape") m.hidden = true; });
+    }
+  </script>
+</body>
+</html>

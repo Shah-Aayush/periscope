@@ -41,6 +41,7 @@ Everything Periscope does, with a one-line way to show it. Use it as a checklist
 | **Point things out** | Highlights an element on the page with a label | "Highlight the button that fails" |
 | **Hand-off** | For sign-in, MFA or a CAPTCHA, the agent shows a "Your turn" card and waits for you | "Sign in to the portal; hand it to me when you need my password" |
 | **Reads wait for the page** | Navigating and reading (snapshot, text, find) wait until the page has settled: parsed, no DOM changes for half a second and none of its own requests still open, at most 5 s (8 s after navigating). An app that is still loading says so ("still loading after 5 s, 12 elements so far") instead of looking empty | "Open the playground's /spa/ page and list the tokens": the first read already has the table |
+| **Covered targets** | When a popup, tour or banner covers what the agent wants to click, the error names it (role, text, ref) and its close control. With `dismissOverlay` the agent closes it with that control (or Escape when there is none) and then clicks, and the result reports both steps. It never presses anything that accepts or allows, and leaves consent and permission prompts to you | On `/overlays/`: "Click Save" closes the tour popup first; on `/overlays/?case=cookies` it stops and asks |
 | **Tab groups** | Each IDE workspace gets its own tab group, named after the project. Drag a tab in to share it; optionally the agent may use only its group's tabs | Settings: "Let your AI agent use only its own group's tabs" |
 
 ## Safety and control

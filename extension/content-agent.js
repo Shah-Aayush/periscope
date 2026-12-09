@@ -406,6 +406,69 @@
     return `${role}${name ? ` "${clean(name, 60)}"` : ""}`;
   }
 
+  // ── What covers a target ───────────────────────────────────────────────────
+  // When a click would land on something else (a coach mark, a modal, a cookie
+  // banner), say what that is and whether it has an obvious close control, so
+  // the agent can close it. These word lists are a safety guard, not a way of
+  // steering behaviour: they decide only what Periscope may close on its own.
+  // It never presses anything that accepts, allows or confirms, and it leaves
+  // consent and permission prompts entirely to the user or the agent.
+
+  function parentOf(n) { return n.parentElement ?? (n.getRootNode?.() instanceof ShadowRoot ? n.getRootNode().host : null); }
+  function composedContains(a, b) { for (let n = b; n; n = parentOf(n)) if (n === a) return true; return false; }
+
+  function isLayer(n) {
+    if (["dialog", "alertdialog", "tooltip"].includes(n.getAttribute?.("role")) || n.getAttribute?.("aria-modal") === "true" || n.tagName === "DIALOG") return true;
+    try { const p = getComputedStyle(n).position; return p === "fixed" || p === "sticky" || (p === "absolute" && Number(getComputedStyle(n).zIndex) > 0); } catch { return false; }
+  }
+
+  const CONSENT = /cookie|consent|gdpr|ccpa|privacy (settings|preferences|choices)|tracking|personal data|notifications?\b|location|camera|microphone|permission|age verification|terms of (service|use)/i;
+  const CONSENT_IDS = /onetrust|cookiebot|didomi|quantcast|trustarc|usercentrics|truste|cookie|consent|\bcmp\b|gdpr/i;
+  const CLOSE_NAME = /^\s*(close|dismiss|close dialog|close modal|close popup|close banner|close tour|close tooltip|[×✕✖╳xX])\s*$|\b(close|dismiss)\b/i;
+  const DISMISS_TEXT = /^\s*(skip|skip tour|end tour|not now|no thanks|no, thanks|maybe later|remind me later|later|got it|dismiss|close)\s*[.!]?\s*$/i;
+  const NEVER = /accept|allow|agree|consent|\bok\b|okay|\byes\b|confirm|continue|subscribe|sign ?up|sign ?in|log ?in|enable|turn on|buy|pay|purchase|delete|remove|submit|save|upgrade|start/i;
+
+  function closeControl(layer) {
+    let best = null;
+    const nodes = layer.querySelectorAll("button, [role=button], a, [aria-label], [title], [data-dismiss], [data-bs-dismiss], [class*=close], [class*=dismiss]");
+    for (const c of nodes) {
+      if (!isVisible(c)) continue;
+      const name = nameOf(c, roleOf(c) || "button") || "";
+      const hints = [c.getAttribute("aria-label"), c.getAttribute("title"), c.id, typeof c.className === "string" ? c.className : "", c.getAttribute("data-testid")].filter(Boolean).join(" ");
+      if (NEVER.test(name)) continue;
+      let score = 0;
+      if (CLOSE_NAME.test(name) || c.hasAttribute("data-dismiss") || c.hasAttribute("data-bs-dismiss") || /\b(close|dismiss)\b|close-?(button|btn|icon)|btn-?close|modal-?close/i.test(hints)) score = 2;
+      else if (DISMISS_TEXT.test(name)) score = 1;
+      if (!score) continue;
+      // The clickable control itself, not an icon inside it.
+      const clickable = c.closest("button, [role=button], a") ?? c;
+      if (!composedContains(layer, clickable)) continue;
+      if (!best || score > best.score) best = { score, el: clickable };
+    }
+    return best ? { label: describe(best.el), ref: refFor(best.el) } : null;
+  }
+
+  function coverInfo(el, hit) {
+    // The covering layer: the outermost positioned or dialog ancestor of what
+    // was hit that does not also contain the target.
+    let layer = hit;
+    for (let n = hit; n && n !== document.body && n !== document.documentElement; n = parentOf(n)) {
+      if (composedContains(n, el)) break;
+      if (isLayer(n)) layer = n;
+    }
+    const text = clean(layer.innerText ?? layer.textContent, 400);
+    const ids = [layer.id, typeof layer.className === "string" ? layer.className : "", layer.getAttribute?.("aria-label")].join(" ");
+    const consent = CONSENT.test(text) || CONSENT_IDS.test(ids);
+    const role = roleOf(layer) || (isLayer(layer) ? "overlay" : layer.tagName.toLowerCase());
+    const name = clean(layer.getAttribute?.("aria-label") || text, 60);
+    return {
+      label: `${role}${name ? ` "${name}"` : ""} [ref=${refFor(layer)}]`,
+      ref: refFor(layer),
+      close: closeControl(layer),
+      consent,
+    };
+  }
+
   function target({ ref, selector, scroll = true }) {
     const { el, error } = resolve({ ref, selector });
     if (error) return { ok: false, error };
@@ -415,11 +478,11 @@
     const off = frameOffset(el);
     const x = Math.round(off.x + r.left + Math.min(r.width / 2, r.width - 2));
     const y = Math.round(off.y + r.top + Math.min(r.height / 2, r.height - 2));
-    let coveredBy = null;
+    let coveredBy = null, cover = null;
     const hit = el.ownerDocument.elementFromPoint(x - off.x, y - off.y);
-    if (hit && hit !== el && !el.contains(hit) && !hit.contains(el) && hit.tagName !== "PERISCOPE-OVERLAY") {
+    if (hit && hit !== el && !composedContains(el, hit) && !composedContains(hit, el) && hit.tagName !== "PERISCOPE-OVERLAY") {
       // Label wrapping an input is fine; anything else is an overlay in the way.
-      if (!(hit.tagName === "LABEL" && hit.control === el)) coveredBy = describe(hit);
+      if (!(hit.tagName === "LABEL" && hit.control === el)) { cover = coverInfo(el, hit); coveredBy = cover.label; }
     }
     const editable = el.isContentEditable || ["INPUT", "TEXTAREA"].includes(el.tagName);
     return {
@@ -427,7 +490,7 @@
       rect: { x: Math.round(off.x + r.left), y: Math.round(off.y + r.top), width: Math.round(r.width), height: Math.round(r.height) },
       label: describe(el), tag: el.tagName, type: el.type ?? null, editable,
       disabled: !!el.disabled || el.getAttribute("aria-disabled") === "true",
-      coveredBy, ref: refFor(el),
+      coveredBy, cover, ref: refFor(el),
     };
   }
 

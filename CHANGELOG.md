@@ -3,6 +3,7 @@
 ## 5.13.0
 
 - **Reads wait until the page is ready.** On a single-page app the first read after opening a page used to come back nearly empty: the shell had loaded, the content had not. Navigating, and every read (snapshot, page text, find), now waits until the page has settled: parsed, no changes for half a second and none of its own requests still open. The wait is at most 5 seconds (8 after navigating); a page that is still loading by then is read anyway, with a plain note such as "still loading after 5 s (12 elements so far, 1 request still open)". A page that is already idle answers at once.
+- **Clicks that something covers.** When a tour popup, a modal or a banner sits on top of what the agent wants to click, the error now says what it is (its role, text and ref) and whether it has a close control. With the new `dismissOverlay` option the agent closes it with that control, or with Escape when it has none, and then clicks; the result reports both steps. It never presses a button that accepts, allows or confirms, and it does not dismiss cookie, consent or permission prompts: those are left to you.
 
 ## 5.12.1
 

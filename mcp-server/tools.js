@@ -85,7 +85,7 @@ const TOOLS = [
   },
   {
     name: "browser_click",
-    description: "Click an element with a real mouse event. The user sees an animated cursor move to the target first.",
+    description: "Click an element with a real mouse event. The user sees an animated cursor move to the target first. If something covers the target, the error names it and its close control.",
     inputSchema: {
       type: "object",
       properties: {
@@ -93,6 +93,7 @@ const TOOLS = [
         button: { type: "string", enum: ["left", "right", "middle"], description: "Default left." },
         doubleClick: { type: "boolean" },
         modifiers: { type: "array", items: { type: "string", enum: ["Alt", "Control", "Meta", "Shift"] } },
+        dismissOverlay: { type: "boolean", description: "If a popup or tour covers the target, close it with its own close control (or Escape) first, then click. Never used on consent or permission prompts." },
       },
     },
     annotations: { readOnlyHint: false, destructiveHint: true },

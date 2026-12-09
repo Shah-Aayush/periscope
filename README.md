@@ -148,7 +148,7 @@ MCP clients see these as the `periscope` server. Element refs like `e12` come fr
 | `browser_snapshot` | Outline of the page (roles, names, values, states) with refs for every control |
 | `browser_get_text` | The page as readable Markdown, secrets redacted |
 | `browser_find` | Find elements by visible text, label, placeholder or CSS selector |
-| `browser_click` | Real mouse click by ref, selector or coordinates; right and double click, modifiers |
+| `browser_click` | Real mouse click by ref, selector or coordinates; right and double click, modifiers; can close a popup that covers the target first |
 | `browser_type` | Type into a field, optionally press Enter |
 | `browser_fill_form` | Fill text fields, selects, checkboxes and radios in one call |
 | `browser_select_option` | Pick options in a `<select>` |

@@ -345,16 +345,57 @@ function dialogNote(d) {
   return `A JavaScript ${d.type} opened: "${d.message}". Call browser_handle_dialog to accept or dismiss it.`;
 }
 
-async function targetOf(tabId, args, verb) {
+async function targetOf(tabId, args, verb, { allowCovered = false } = {}) {
   const t = await runInPage(tabId, "target", { ref: args.ref, selector: args.selector });
   if (!t?.ok) throw new ToolError(t?.error ?? `Could not find the element to ${verb}.`);
-  if (t.coveredBy) {
-    throw new ToolError(`${t.label} is covered by ${t.coveredBy}, so a click would land on that instead. Close or scroll past it first (for example a cookie banner or dialog), then retry.`);
-  }
+  if (t.coveredBy && !allowCovered) throw new ToolError(coveredMessage(t, verb === "click"));
   return t;
 }
 
 async function afterAction(tabId, beforeUrl) {
+/** What covers a target, whether it can be closed, and what to do next. */
+function coveredMessage(t, canDismiss) {
+  const c = t.cover;
+  const head = `${t.label} is covered by ${t.coveredBy}, so a click would land on that instead.`;
+  if (!c) return `${head} Close or scroll past it first, then retry.`;
+  if (c.consent) {
+    return `${head} It looks like a consent or permission prompt, so Periscope will not dismiss it for you${c.close ? ` (it has ${c.close.label} [ref=${c.close.ref}])` : ""}. Ask the user, or click the choice they told you to make.`;
+  }
+  if (c.close) return `${head} It has a close control: ${c.close.label} [ref=${c.close.ref}]. ${canDismiss ? "Pass dismissOverlay: true to close it and then click, or click that control first." : "Click that control first, then retry."}`;
+  return `${head} It has no obvious close control. ${canDismiss ? "Pass dismissOverlay: true to try Escape first, or " : ""}look at it with browser_snapshot and close it, then retry.`;
+}
+
+/**
+ * browser_click with dismissOverlay: close what covers the target with its own
+ * close control (or Escape when it has none), never with a control that
+ * accepts or allows anything, and never on a consent or permission prompt.
+ * Returns the re-measured target and a sentence about what was closed.
+ */
+async function dismissCover(tab, args, t) {
+  const c = t.cover;
+  if (!c || c.consent) throw new ToolError(coveredMessage(t, false));
+  let how;
+  if (c.close) {
+    await tools.browser_click({ ref: c.close.ref, tabId: tab.id });
+    how = `Closed ${t.coveredBy} with ${c.close.label} [ref=${c.close.ref}]`;
+  } else {
+    if (!(await useCdp(tab.id))) throw new ToolError(`${coveredMessage(t, false)} (Escape needs chrome.debugger, which is blocked here.)`);
+    await cdp.pressKey(tab.id, "Escape");
+    how = `Pressed Escape to close ${t.coveredBy}`;
+  }
+  // Closing often animates out; wait for the target to be clear, briefly.
+  const until = Date.now() + 2000;
+  let now = t;
+  while (Date.now() < until) {
+    await runInPage(tab.id, "nextFrame", {}, { timeoutMs: 1200 }).catch(() => {});
+    now = await runInPage(tab.id, "target", { ref: args.ref, selector: args.selector });
+    if (!now?.ok) throw new ToolError(`${how}, but then ${now?.error ?? "the target was gone"}`);
+    if (!now.coveredBy) return { t: now, how };
+    await sleep(100);
+  }
+  throw new ToolError(`${how}, but ${now.label} is still covered by ${now.coveredBy}. Take a snapshot to see what is in the way.`);
+}
+
   await sleep(250);
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (!tab) return "The tab closed.";
@@ -533,10 +574,11 @@ const tools = {
     assertScriptable(tab);
     setWorkingTab(tab.id);
     await ensureVisible(tab);
-    let point, label;
+    let point, label, first = "";
     if (args.ref || args.selector) {
-      const t = await targetOf(tab.id, args, "click");
-      if (t.disabled) throw new ToolError(`${t.label} is disabled.`);
+      let t = await targetOf(tab.id, args, "click", { allowCovered: !!args.dismissOverlay });
+      if (t.coveredBy) { const d = await dismissCover(tab, args, t); t = d.t; first = `${d.how}. Then: `; }
+      if (t.disabled) throw new ToolError(`${first}${t.label} is disabled.`);
       point = { x: t.x, y: t.y }; label = t.label;
     } else if (Number.isFinite(args.x) && Number.isFinite(args.y)) {
       point = { x: Math.round(args.x), y: Math.round(args.y) }; label = `(${point.x}, ${point.y})`;
@@ -546,7 +588,7 @@ const tools = {
     if (await useCdp(tab.id)) {
       await cursorClick(tab.id, point);
       const dialog = await cdp.guardDialog(tab.id, () => cdp.click(tab.id, point.x, point.y, { button: args.button ?? "left", clickCount: args.doubleClick ? 2 : 1, modifiers: cdp.modifierMask(args.modifiers) }));
-      if (dialog) { await cursorDone(tab.id); return text(`Clicked ${label}. ${dialogNote(dialog)}`); }
+      if (dialog) { await cursorDone(tab.id); return text(`${first}Clicked ${label}. ${dialogNote(dialog)}`); }
     } else {
       await cursorClick(tab.id, point);
       const r = await runInPage(tab.id, "domClick", { ref: args.ref, selector: args.selector, x: point.x, y: point.y, doubleClick: args.doubleClick });
@@ -554,7 +596,7 @@ const tools = {
     }
     await cursorDone(tab.id);
     const after = await afterAction(tab.id, tab.url);
-    return text(`Clicked ${label}.${after ? ` ${after}` : ""}`);
+    return text(`${first}Clicked ${label}.${after ? ` ${after}` : ""}`);
   },
 
   async browser_type(args) {
@@ -983,7 +1025,7 @@ const tools = {
 async function typeInto(tabId, args, value, clear, quick = false) {
   const t = await runInPage(tabId, "prepareType", { ref: args.ref, selector: args.selector, clear });
   if (!t?.ok) throw new ToolError(t?.error ?? "Could not find the field.");
-  if (t.coveredBy) throw new ToolError(`${t.label} is covered by ${t.coveredBy}. Close it first.`);
+  if (t.coveredBy) throw new ToolError(coveredMessage(t, false));
   if (!t.editable && !["INPUT", "TEXTAREA"].includes(t.tag)) {
     // Not obviously editable: click it so custom widgets can take focus.
     await tools.browser_click({ ref: t.ref, tabId });

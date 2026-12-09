@@ -83,6 +83,55 @@ try {
     expect(Date.now() - started < 15000, `took ${Date.now() - started}ms`);
   });
 
+  console.log("\nCovered targets");
+  const findRef = async (query, re) => {
+    const t = textOf(await mcp.callTool({ name: "browser_find", arguments: { query } }));
+    const m = t.match(re); if (!m) throw new Error(`no ref for ${query}: ${t}`); return m[1];
+  };
+  const pageText = async () => textOf(await mcp.callTool({ name: "browser_get_text", arguments: {} }));
+
+  await check("a click on a covered target names the cover and its close control", async () => {
+    await mcp.callTool({ name: "browser_navigate", arguments: { url: `${BASE}/overlays/` } });
+    const save = await findRef("#save", /\[ref=(e\d+)\]/);
+    const r = await mcp.callTool({ name: "browser_click", arguments: { ref: save } });
+    const t = textOf(r);
+    expect(r.isError, t);
+    expect(/covered by dialog "New: shortcuts" \[ref=e\d+\]/.test(t), t);
+    expect(/close control: button "Close" \[ref=e\d+\]/.test(t) && t.includes("dismissOverlay"), t);
+  });
+
+  await check("dismissOverlay closes a tour popup with its close button, then clicks", async () => {
+    const save = await findRef("#save", /\[ref=(e\d+)\]/);
+    const t = textOf(await mcp.callTool({ name: "browser_click", arguments: { ref: save, dismissOverlay: true } }));
+    expect(/^Closed dialog "New: shortcuts".*with button "Close".*Then: Clicked button "Save"/s.test(t), t);
+    const page = await pageText();
+    expect(page.includes("Saved") && !page.includes("Tour started"), page.slice(0, 400));
+  });
+
+  await check("dismissOverlay picks 'Got it', never 'Start tour'", async () => {
+    const exp = await findRef("#export", /\[ref=(e\d+)\]/);
+    const t = textOf(await mcp.callTool({ name: "browser_click", arguments: { ref: exp, dismissOverlay: true } }));
+    expect(/with button "Got it".*Clicked button "Export"/s.test(t), t);
+    expect(!(await pageText()).includes("Tour started"), "started the tour");
+  });
+
+  await check("a cookie banner is never dismissed or accepted automatically", async () => {
+    await mcp.callTool({ name: "browser_navigate", arguments: { url: `${BASE}/overlays/?case=cookies` } });
+    const btn = await findRef("#checkout", /\[ref=(e\d+)\]/);
+    const r = await mcp.callTool({ name: "browser_click", arguments: { ref: btn, dismissOverlay: true } });
+    const t = textOf(r);
+    expect(r.isError && /consent or permission prompt/.test(t), t);
+    const page = await pageText();
+    expect(!page.includes("Cookies accepted") && page.includes("We use cookies"), page.slice(0, 400));
+  });
+
+  await check("a cover with no close control is closed with Escape", async () => {
+    await mcp.callTool({ name: "browser_navigate", arguments: { url: `${BASE}/overlays/?case=modal` } });
+    const save = await findRef("#save", /\[ref=(e\d+)\]/);
+    const t = textOf(await mcp.callTool({ name: "browser_click", arguments: { ref: save, dismissOverlay: true } }));
+    expect(/^Pressed Escape to close .*Then: Clicked button "Save"/s.test(t), t);
+  });
+
   console.log("\nNavigation and reading");
   await check("browser_navigate loads the playground", async () => {
     const r = await mcp.callTool({ name: "browser_navigate", arguments: { url: `${BASE}/playground/` } });
