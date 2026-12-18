@@ -332,8 +332,10 @@ function saveFrameNames() {
 }
 chrome.tabs.onRemoved.addListener((tabId) => { frameNames.dropTab(tabId); unplaceable.delete(tabId); saveFrameNames(); });
 
-// Frames whose parent never claimed them (no tag arrived), per tab: not retried.
+// Frames whose parent never claimed them (no tag arrived), per tab:
+// documentId -> when it was last tried. Tried again after UNPLACEABLE_RETRY_MS.
 const unplaceable = new Map();
+const UNPLACEABLE_RETRY_MS = 15000;
 
 // null when the tab cannot be read as a whole in time (a busy frame, say);
 // callers then fall back to the top page alone.
@@ -377,8 +379,12 @@ async function frameTree(tabId) {
   }));
   let frames = build();
   let placed = placeFrames(frames);
-  const skip = unplaceable.get(tabId) ?? new Set();
-  const waiting = () => frames.filter((f) => !placed.has(f.documentId) && !skip.has(f.documentId));
+  // A frame that did not take its tag is not asked again for a while (each
+  // try costs a few round trips), but it is asked again: a page that writes a
+  // blank frame with document.open() can drop the tag the first time.
+  const skip = unplaceable.get(tabId) ?? new Map();
+  const now = Date.now();
+  const waiting = () => frames.filter((f) => !placed.has(f.documentId) && !(now - (skip.get(f.documentId) ?? -Infinity) < UNPLACEABLE_RETRY_MS));
   if (waiting().length) {
     // Tag the child frames (again: a frame that navigated lost its tag) and
     // give the messages a moment to arrive.
@@ -389,7 +395,8 @@ async function frameTree(tabId) {
       frames = build(); placed = placeFrames(frames);
       if (!waiting().length) break;
     }
-    for (const f of waiting()) skip.add(f.documentId);
+    for (const f of waiting()) skip.set(f.documentId, now);
+    for (const [id, at] of skip) if (now - at > 10 * UNPLACEABLE_RETRY_MS) skip.delete(id);
     unplaceable.set(tabId, skip);
   }
   // Names of documents that are gone are kept for a while: a frame missing

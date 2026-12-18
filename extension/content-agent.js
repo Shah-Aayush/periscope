@@ -58,16 +58,19 @@
   const tagToFrame = new Map(); // tag -> WeakRef<HTMLIFrameElement>
   const frameToTag = new WeakMap();
 
-  try {
-    addEventListener("message", (e) => {
-      if (window.parent === window || e.source !== window.parent) return;
-      const t = e.data && typeof e.data === "object" ? e.data[TAG_KEY] : null;
-      if (typeof t !== "string" || !TAG_RE.test(t)) return;
-      ownTag = t;
-      // The page has no use for it; keep it out of the page's own handlers.
-      e.stopImmediatePropagation();
-    }, true);
-  } catch {}
+  function onTag(e) {
+    if (window.parent === window || e.source !== window.parent) return;
+    const t = e.data && typeof e.data === "object" ? e.data[TAG_KEY] : null;
+    if (typeof t !== "string" || !TAG_RE.test(t)) return;
+    ownTag = t;
+    // The page has no use for it; keep it out of the page's own handlers.
+    e.stopImmediatePropagation();
+  }
+  // document.open() (a page writing a blank frame's document) removes every
+  // listener on the window, this one too; adding the same function again is
+  // a no-op when it is still there, so frameInfo() does it on every call.
+  const listenForTag = () => { try { addEventListener("message", onTag, true); } catch {} };
+  listenForTag();
 
   function tagOf(fe) {
     let t = frameToTag.get(fe);
@@ -112,6 +115,7 @@
    * child that navigated has lost its tag).
    */
   function frameInfo({ post = false } = {}) {
+    if (!ownTag) listenForTag();
     const children = [];
     for (const fe of frameElements()) {
       const tag = tagOf(fe);
@@ -169,6 +173,16 @@
     if (el.checkVisibility && !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
     const r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0;
+  }
+
+  /**
+   * Whether a walk should go into el: it is visible, or it is a display:
+   * contents wrapper (no box of its own, so isVisible says no, but its
+   * children are laid out as if they were its parent's).
+   */
+  function isShown(el) {
+    if (isVisible(el)) return true;
+    try { return getComputedStyle(el).display === "contents"; } catch { return false; }
   }
 
   const INPUT_ROLES = {
@@ -331,7 +345,11 @@
     const walk = (el, depth, parentClickable) => {
       if (truncated || SKIP_TAGS.has(el.tagName)) return;
       if (el.getAttribute("aria-hidden") === "true") return;
-      if (el.tagName !== "BODY" && !isVisible(el) && el.tagName !== "OPTION") return;
+      if (el.tagName !== "BODY" && !isVisible(el) && el.tagName !== "OPTION") {
+        // A display: contents wrapper has no box to point at: list what is inside it.
+        if (isShown(el)) for (const child of childrenOf(el, frames)) walk(child, depth, parentClickable);
+        return;
+      }
 
       const role = roleOf(el);
       const indent = interactiveOnly ? "" : "  ".repeat(depth);
@@ -472,7 +490,7 @@
       let s = "";
       for (const n of el.childNodes) {
         if (n.nodeType === 3) s += n.textContent;
-        else if (n.nodeType === 1 && !SKIP_TAGS.has(n.tagName) && isVisible(n)) {
+        else if (n.nodeType === 1 && !SKIP_TAGS.has(n.tagName) && isShown(n)) {
           if (n.tagName === "A" && n.getAttribute("href") && !n.getAttribute("href").startsWith("javascript:")) {
             const t = clean(n.innerText, 200); if (t) s += `[${t}](${n.href})`;
           } else if (n.tagName === "BR") s += "\n";
@@ -486,7 +504,7 @@
     const BLOCK = new Set(["P", "DIV", "SECTION", "ARTICLE", "MAIN", "HEADER", "FOOTER", "ASIDE", "NAV", "FORM", "FIELDSET", "BLOCKQUOTE", "FIGURE", "FIGCAPTION", "DL", "DD", "DT", "LABEL"]);
     const walk = (el) => {
       if (SKIP_TAGS.has(el.tagName) || el.getAttribute("aria-hidden") === "true") return;
-      if (el.tagName !== "BODY" && !isVisible(el)) return;
+      if (el.tagName !== "BODY" && !isShown(el)) return;
       const tag = el.tagName;
       const known = isFrameEl(el) && frames ? frames[tagOf(el)] : null;
       if (known === "blocked") { block("[A frame from a site the user blocked Periscope on]"); return; }
