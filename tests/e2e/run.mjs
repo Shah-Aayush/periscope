@@ -716,6 +716,25 @@ try {
     }
   });
 
+  await check("a page Chrome froze (a long-hidden tab) is woken, not waited out", async () => {
+    await mcp.callTool({ name: "browser_navigate", arguments: { url: `${BASE}/playground/` } });
+    const { cdpConnect } = await import("./lib.mjs");
+    const pt = (await (await fetch(`http://127.0.0.1:${chrome.port}/json/list`)).json()).find((t) => t.type === "page" && t.url.includes("/playground/"));
+    const p = await cdpConnect(pt.webSocketDebuggerUrl);
+    try {
+      // What Chrome does to a tab it has kept in the background for a while.
+      await p.send("Page.setWebLifecycleState", { state: "frozen" });
+      const t0 = Date.now();
+      const r = await mcp.callTool({ name: "browser_snapshot", arguments: { filter: "interactive" } });
+      const ms = Date.now() - t0;
+      expect(!r.isError && /\[ref=e\d+\]/.test(textOf(r)) && ms < 10000, `${ms}ms: ${textOf(r).slice(0, 300)}`);
+      return `${ms}ms`;
+    } finally {
+      await p.send("Page.setWebLifecycleState", { state: "active" }).catch(() => {});
+      p.close();
+    }
+  });
+
   // Last: minimizing can leave Chrome in a state later checks would trip on.
   await check("with Chrome minimized, tools answer instead of hanging", async () => {
     const { cdpConnect } = await import("./lib.mjs");
