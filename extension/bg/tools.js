@@ -254,6 +254,20 @@ function frameTarget(tabId, frame) {
   return frame?.documentId && frame.frameId !== 0 ? { tabId, documentIds: [frame.documentId] } : { tabId, frameIds: [frame?.frameId ?? 0] };
 }
 
+// Chrome freezes a page it has kept in the background for a while (and some
+// energy-saving modes do it sooner): nothing runs there, Periscope's scripts
+// included, until the page is woken. Reads then hung until they timed out.
+// The debugger protocol can wake it. force: wake without asking Chrome
+// first (a page frozen from elsewhere does not show as frozen in tabs).
+const STALL_MS = 1500;
+async function wake(tabId, force = false) {
+  let frozen = force;
+  if (!frozen) { try { frozen = !!(await chrome.tabs.get(tabId)).frozen; } catch {} }
+  if (!frozen || !(await useCdp(tabId))) return false;
+  await cdp.send(tabId, "Page.setWebLifecycleState", { state: "active" }, 3000).catch(() => {});
+  return true;
+}
+
 async function execOnce(tabId, path, arg, frame) {
   const [res] = await chrome.scripting.executeScript({
     target: frameTarget(tabId, frame),
@@ -276,6 +290,7 @@ export async function runInPage(tabId, path, arg, { timeoutMs = 20000, frame = T
   // instead of waiting out the timeout.
   const open = cdp.pendingDialog(tabId);
   if (open) throw new ToolError(`A JavaScript ${open.type} is blocking the page: "${open.message}". Call browser_handle_dialog.`);
+  await wake(tabId);
   const attempt = async () => {
     let result = await execOnce(tabId, path, arg, frame);
     if (result?.__missing) {
@@ -294,6 +309,9 @@ export async function runInPage(tabId, path, arg, { timeoutMs = 20000, frame = T
         : "The page did not respond. It may be busy or showing a dialog; try browser_handle_dialog or browser_screenshot."));
     }, timeoutMs);
   });
+  // A page Chrome froze without saying so in tab.frozen runs no script at
+  // all: when ours has not answered in a moment, wake the page and keep waiting.
+  const stall = setTimeout(() => wake(tabId, true), Math.min(STALL_MS, timeoutMs / 2));
   try {
     return await Promise.race([attempt(), timeout]);
   } catch (err) {
@@ -310,7 +328,7 @@ export async function runInPage(tabId, path, arg, { timeoutMs = 20000, frame = T
     }
     throw new ToolError(msg);
   } finally {
-    clearTimeout(timer);
+    clearTimeout(stall); clearTimeout(timer);
   }
 }
 
@@ -342,7 +360,9 @@ const UNPLACEABLE_RETRY_MS = 15000;
 async function frameInfoAll(tabId, post) {
   const open = cdp.pendingDialog(tabId);
   if (open) throw new ToolError(`A JavaScript ${open.type} is blocking the page: "${open.message}". Call browser_handle_dialog.`);
+  await wake(tabId);
   let timer;
+  const stall = setTimeout(() => wake(tabId, true), STALL_MS);
   try {
     return await Promise.race([
       // injectImmediately: the runtime is there from document_start, so a
@@ -350,7 +370,7 @@ async function frameInfoAll(tabId, post) {
       chrome.scripting.executeScript({ target: { tabId, allFrames: true }, world: "ISOLATED", injectImmediately: true, func: pageCall, args: ["frameInfo", { post }, null] }),
       new Promise((resolve) => { timer = setTimeout(() => resolve(null), 4000); }),
     ]);
-  } catch { return null; } finally { clearTimeout(timer); }
+  } catch { return null; } finally { clearTimeout(timer); clearTimeout(stall); }
 }
 
 /**
