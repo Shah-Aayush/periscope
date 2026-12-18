@@ -74,6 +74,21 @@ test("the frame map tells each frame which children are read on their own, and w
   assert.deepEqual(map, { A: "f1", B: "blocked", C: "f3" });
 });
 
+test("a frame inside a blocked frame is blocked too, even with no site of its own", () => {
+  const frames = page();
+  frames[1].info.url = "https://pay.blocked.test/checkout";
+  frames[2].info.url = "about:srcdoc";
+  frames[3].info.url = "https://ok.test/";
+  F.markBlocked(frames, F.placeFrames(frames), (u) => u.includes("blocked.test"));
+  assert.deepEqual(frames.map((f) => f.blocked), [false, true, true, false]);
+});
+
+test("page text cannot pass for a frame marker", () => {
+  const outputs = new Map([["f1", "- secret frame content"]]);
+  assert.equal(F.stitchOutline('- text: look \u0000f1\u0000 here', outputs), '- text: look \u0000f1\u0000 here');
+  assert.equal(F.stitchText("Before \u0000f1\u0000 after", outputs), "Before \u0000f1\u0000 after");
+});
+
 test("keyboard focus is followed through frames to the element that has it", () => {
   const term = { label: 'textbox "Terminal input"', ref: "e2", editable: true };
   const f = F.focusedElement(page({ topActive: { frame: "A" }, consoleActive: { frame: "B" }, termActive: term }));

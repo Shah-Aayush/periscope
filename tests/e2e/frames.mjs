@@ -34,7 +34,9 @@ export async function frameChecks({ mcp, check, expect, base, textOf, swEval, sl
     expect(/iframe "Terminal" \[frame=f\d+\]/.test(s), s);
     refIn(s, 'textbox "City"');
     refIn(s, 'textbox "Key pair name"');
-    expect(/Frames: 3\./.test(s), `frame count line: ${s.slice(0, 400)}`);
+    expect(/Frames: 4\./.test(s), `frame count line: ${s.slice(0, 400)}`);
+    // A srcdoc frame inside the other-site frame is read too, nested under it.
+    refIn(s, 'textbox "Card holder"');
     // A frame's content sits under its iframe line, indented one level deeper.
     const lines = s.split("\n");
     const at = lines.findIndex((l) => l.includes('iframe "Key pairs console"'));
@@ -137,8 +139,12 @@ export async function frameChecks({ mcp, check, expect, base, textOf, swEval, sl
       const s = await ok("browser_snapshot", {});
       expect(/iframe "Key pairs console" \(the user blocked Periscope on this frame's site\)/.test(s), s);
       expect(!s.includes("Key pair name") && !s.includes("Terminal input"), s);
+      // A frame inside a blocked frame has no site of its own; it is blocked with it.
+      expect(!s.includes("Card holder") && !s.includes("Nested card form"), s);
+      const nested = await call("browser_type", { selector: "#holder", text: "x" });
+      expect(nested.isError && !/Typed/.test(textOf(nested)), textOf(nested));
       const g = await ok("browser_get_text", {});
-      expect(!g.includes("Import key pair"), g);
+      expect(!g.includes("Import key pair") && !g.includes("Nested card form"), g);
       const f = await ok("browser_find", { query: "Key pair name" });
       expect(f.includes("Nothing on the page matches"), f);
     } finally {

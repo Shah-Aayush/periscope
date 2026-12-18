@@ -88,6 +88,21 @@ export function placeFrames(frames) {
 }
 
 /**
+ * Mark frames the user blocked: a frame on a blocked site, and every frame
+ * inside one (an about:blank or srcdoc frame has no site of its own, but it
+ * is the blocked site's content). blockedUrl(url) says whether a URL's site
+ * is blocked. Sets f.blocked on each frame and returns frames.
+ */
+export function markBlocked(frames, placed, blockedUrl) {
+  for (const f of frames) {
+    const p = placed.get(f.documentId);
+    const chain = p ? p.chain.map((c) => c.frame) : [f];
+    f.blocked = f.frameId !== 0 && chain.some((x) => x.frameId !== 0 && blockedUrl(x.info?.url ?? ""));
+  }
+  return frames;
+}
+
+/**
  * Which child frames each frame should leave to the service worker, as the
  * page runtime expects it: { tag: name | "blocked" }. Only frames that can be
  * read (they answered) are listed; blocked ones are listed as "blocked".
@@ -120,7 +135,8 @@ export function focusedElement(frames) {
   return { frame: f ?? null, active: null };
 }
 
-const MARKER = /\u0000(f\d+)\u0000( *)/;
+// A marker is a whole line (outline) or a whole paragraph (text), never part of one.
+const MARKER = /^\u0000(f\d+)\u0000( *)$/;
 
 /**
  * Put child frames' outlines in place. Each frame's outline marks where a

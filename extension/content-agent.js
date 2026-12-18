@@ -226,7 +226,8 @@
   // ── Accessible name (pragmatic subset of accname) ──────────────────────────
 
   function clean(s, max = 120) {
-    const t = String(s ?? "").replace(/\s+/g, " ").trim();
+    // NUL is how frame markers are written (see frameMarker); page text never carries one.
+    const t = String(s ?? "").replace(/\u0000/g, "").replace(/\s+/g, " ").trim();
     return t.length > max ? `${t.slice(0, max - 1)}…` : t;
   }
 
@@ -466,7 +467,7 @@
 
   function getText({ maxChars = 30000, frames = null, embedded = false } = {}) {
     const out = [];
-    const block = (s) => { const t = s.trim(); if (t) out.push(t); };
+    const block = (s) => { const t = s.replace(/\u0000/g, "").trim(); if (t) out.push(t); };
     const inline = (el) => {
       let s = "";
       for (const n of el.childNodes) {
@@ -489,7 +490,7 @@
       const tag = el.tagName;
       const known = isFrameEl(el) && frames ? frames[tagOf(el)] : null;
       if (known === "blocked") { block("[A frame from a site the user blocked Periscope on]"); return; }
-      if (known) { block(frameMarker(known)); return; }
+      if (known) { out.push(frameMarker(known)); return; }
       if (/^H[1-6]$/.test(tag)) { block(`${"#".repeat(+tag[1])} ${clean(el.innerText, 300)}`); return; }
       if (tag === "PRE") { block("```\n" + el.innerText.trim() + "\n```"); return; }
       if (tag === "UL" || tag === "OL") {
@@ -686,7 +687,10 @@
     const t = target({ ref, selector });
     if (!t.ok) return t;
     const el = resolve({ ref, selector }).el;
-    el.focus({ preventScroll: true });
+    // After a click on a custom widget, focus may already be on a field inside
+    // it; focusing the wrapper again would take it away.
+    const inside = (a) => !!a && a !== el && composedContains(el, a);
+    if (!inside(deepActive())) el.focus({ preventScroll: true });
     if (clear) {
       if ("select" in el && typeof el.select === "function" && el.tagName !== "SELECT") el.select();
       else if (el.isContentEditable) {
@@ -699,7 +703,8 @@
     // Inside a frame, focus() alone may not move the page's focus there (Chrome
     // keeps focus out of a frame the user has not interacted with); the service
     // worker then clicks the field first.
-    return { ...t, focused: deepActive() === el };
+    const a = deepActive();
+    return { ...t, focused: a === el || inside(a) };
   }
 
   function readValue({ ref, selector }) {

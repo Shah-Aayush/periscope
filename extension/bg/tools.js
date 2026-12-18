@@ -17,7 +17,7 @@ import { waitForReady, countPending, readinessNote } from "./ready.js";
 import { createWatcher, SLICE_DEFAULT_S, SLICE_MAX_S } from "./watch.js";
 import * as approvals from "./approvals.js";
 import { findDestination, secretNameError, buildArgv, isMasked, acceptAllows, humanSize, displayCommand } from "./handover.js";
-import { parseRef, createFrameNames, placeFrames, frameMap, focusedElement, stitchOutline, stitchText, stripMarkers, clampLines } from "./frames.js";
+import { parseRef, createFrameNames, placeFrames, markBlocked, frameMap, focusedElement, stitchOutline, stitchText, stripMarkers, clampLines } from "./frames.js";
 
 const Sec = globalThis.PeriscopeSecurity;
 
@@ -258,6 +258,8 @@ async function execOnce(tabId, path, arg, frame) {
   const [res] = await chrome.scripting.executeScript({
     target: frameTarget(tabId, frame),
     world: "ISOLATED",
+    // A frame's runtime is there from document_start; do not wait for it to finish loading.
+    injectImmediately: !!frame?.name,
     func: pageCall,
     args: [path, arg ?? {}, frame?.name ?? ""],
   });
@@ -341,7 +343,9 @@ async function frameInfoAll(tabId, post) {
   let timer;
   try {
     return await Promise.race([
-      chrome.scripting.executeScript({ target: { tabId, allFrames: true }, world: "ISOLATED", func: pageCall, args: ["frameInfo", { post }, null] }),
+      // injectImmediately: the runtime is there from document_start, so a
+      // frame that is still loading (a slow ad) must not hold up the others.
+      chrome.scripting.executeScript({ target: { tabId, allFrames: true }, world: "ISOLATED", injectImmediately: true, func: pageCall, args: ["frameInfo", { post }, null] }),
       new Promise((resolve) => { timer = setTimeout(() => resolve(null), 4000); }),
     ]);
   } catch { return null; } finally { clearTimeout(timer); }
@@ -359,7 +363,7 @@ async function frameTree(tabId) {
     // The tab cannot be read as a whole (for example a frame is mid-navigation): the top page only.
     const info = await runInPage(tabId, "frameInfo", {}).catch(() => null);
     const top = { frameId: 0, documentId: null, name: "", info: info ?? { children: [] }, blocked: false };
-    return { frames: [top], placed: placeFrames([top]), top };
+    return { frames: [top], placed: placeFrames([top]), top, partial: true };
   }
   const missing = res.filter((r) => r.result?.__missing).map((r) => r.frameId);
   if (missing.length) {
@@ -370,7 +374,6 @@ async function frameTree(tabId) {
   const build = () => res.filter((r) => r.result && !r.result.__missing).map((r) => ({
     frameId: r.frameId, documentId: r.documentId, info: r.result,
     name: r.frameId === 0 ? "" : frameNames.nameOf(tabId, r.documentId),
-    blocked: r.frameId !== 0 && isBlocked(r.result.url, settings),
   }));
   let frames = build();
   let placed = placeFrames(frames);
@@ -393,6 +396,7 @@ async function frameTree(tabId) {
   // from one read (mid-navigation) keeps its name, and refs into it keep working.
   if (frameNames.count(tabId) > 300) frameNames.prune(tabId, frames.map((f) => f.documentId));
   saveFrameNames();
+  markBlocked(frames, placed, (url) => isBlocked(url, settings));
   frames.sort((a, b) => (a.frameId === 0 ? -1 : b.frameId === 0 ? 1 : a.frameId - b.frameId));
   return { frames, placed, top: frames.find((f) => f.frameId === 0) };
 }
@@ -438,23 +442,23 @@ async function locate(tabId, { ref, selector, frame } = {}) {
     if (top && !top.ok) throw new ToolError(top.error);
     if (top?.found || frame === "top") return { ...TOP, selector };
     const tree = await frameTree(tabId);
-    for (const f of readableFrames(tree)) {
-      if (f.frameId === 0) continue;
-      const r = await runInPage(tabId, "hasSelector", { selector }, { frame: f }).catch(() => null);
-      if (r?.found) return { ...frameLoc(f), selector };
-    }
+    const frames = readableFrames(tree).filter((f) => f.frameId !== 0);
+    const found = await Promise.all(frames.map((f) => runInPage(tabId, "hasSelector", { selector }, { frame: f, timeoutMs: 3000 }).catch(() => null)));
+    const i = found.findIndex((r) => r?.found);
+    if (i >= 0) return { ...frameLoc(frames[i]), selector };
     return { ...TOP, selector }; // the top page then says nothing matches
   }
   return { ...TOP };
 }
 
-const frameLoc = (f) => ({ frameId: f.frameId, documentId: f.documentId, name: f.name });
+const frameLoc = (f) => ({ frameId: f.frameId, documentId: f.documentId, name: f.name, url: f.info?.url ?? null });
 
 async function namedFrame(tabId, name) {
   const tree = await frameTree(tabId);
   const f = tree.frames.find((x) => x.name === name);
   if (!f) throw new ToolError(`Frame ${name} is not on the page any more (it navigated or was removed). Take a new browser_snapshot.`);
-  if (f.blocked) throw new ToolError(`Frame ${name} shows ${hostOf(f.info.url)}, which the user has blocked. Periscope will not read or act on it.`);
+  if (f.blocked) throw new ToolError(`Frame ${name} is on a site the user has blocked (${hostOf(f.info.url) || "inside a blocked frame"}). Periscope will not read or act on it.`);
+  if (!tree.placed.has(f.documentId)) throw new ToolError(`Periscope cannot tell where frame ${name} is on the page. Take a new browser_snapshot.`);
   return frameLoc(f);
 }
 
@@ -1381,7 +1385,7 @@ const tools = {
       reveal = await locateTarget(tab.id, { ref: args.revealRef }, { scroll: false });
       if (!reveal?.ok) throw new ToolError(`revealRef: ${reveal?.error ?? "not found"}`);
     }
-    const frameOrigin = loc.name ? await frameOriginOf(tab.id, loc) : null;
+    const frameOrigin = loc.name ? frameOriginOf(loc) : null;
 
     // The user approves each hand-over, in a window only they can answer.
     await ensureVisible(tab);
@@ -1452,7 +1456,7 @@ const tools = {
     const loc = await locate(tab.id, args);
     const target = await toTopPage(tab.id, loc, await inFrame(tab.id, loc, "fileTarget"), { checkCover: false });
     if (!target?.ok) throw new ToolError(target?.error ?? "Could not find the file input.");
-    const frameOrigin = loc.name ? await frameOriginOf(tab.id, loc) : null;
+    const frameOrigin = loc.name ? frameOriginOf(loc) : null;
     // The helper checks the path: a regular file inside an allowed folder once
     // links are resolved, not hidden, not too large.
     const file = await host.request({ type: "file_check", path: args.path, roots });
@@ -1575,13 +1579,22 @@ async function hasKeyboardFocus(tabId, loc, t) {
   if (!t.focused) return false;
   if (!loc.name) return true;
   const f = focusedElement((await frameTree(tabId)).frames);
-  return !f.unknown && f.frame?.documentId === loc.documentId && !!f.active && parseRef(f.active.ref)?.ref === parseRef(t.ref)?.ref;
+  return !f.unknown && f.frame?.documentId === loc.documentId && !!f.active;
 }
 
-/** The origin of the page shown in a frame, for approval windows. */
-async function frameOriginOf(tabId, loc) {
-  const f = (await frameTree(tabId)).frames.find((x) => x.documentId === loc.documentId);
-  try { return new URL(f?.info?.url).origin; } catch { return f?.info?.url ?? null; }
+/**
+ * The origin of the page shown in a frame, for approval windows. The window
+ * must name it, so an unknown one stops the hand-over.
+ */
+function frameOriginOf(loc) {
+  let origin = null;
+  try { origin = new URL(loc.url).origin; } catch {}
+  if (!origin || origin === "null") {
+    // about:blank, srcdoc and the like: their content belongs to the page that made them.
+    if (/^(about:|blob:|data:)/i.test(String(loc.url ?? ""))) return `${String(loc.url).split(/[?#]/)[0]} (made by the page around it)`;
+    throw new ToolError("Periscope cannot tell which site that frame shows, so it will not ask for this approval. Take a new browser_snapshot and try again.");
+  }
+  return origin;
 }
 
 /**
@@ -1595,7 +1608,11 @@ async function typeFocused(tab, args) {
   if (!(await useCdp(tab.id))) throw new ToolError("Typing without a ref or selector sends the text to whatever has focus, which needs chrome.debugger, and that is blocked in this browser. Pass the field's ref or selector instead.");
   const tree = await frameTree(tab.id);
   const f = focusedElement(tree.frames);
-  if (f.frame?.blocked) throw new ToolError(`The focus is in a frame from ${hostOf(f.frame.info.url)}, which the user has blocked. Periscope will not type there.`);
+  if (f.frame?.blocked) throw new ToolError(`The focus is in a frame on a site the user has blocked (${hostOf(f.frame.info.url) || "inside a blocked frame"}). Periscope will not type there.`);
+  const blockedSites = (await getSettings()).blockedSites ?? [];
+  if (f.unknown && (tree.frames.some((x) => x.blocked) || (tree.partial && blockedSites.length))) {
+    throw new ToolError("The focus is in a frame Periscope cannot read, and the page may have frames from a site the user blocked, so Periscope will not type there. Click the field you mean first, or pass its ref.");
+  }
   if (!f.unknown && !f.active) {
     throw new ToolError("Nothing on the page has focus, so the text would go nowhere. Click where you want to type first (browser_click with a ref, or with x and y for a terminal or canvas), then call browser_type without a ref again.");
   }
