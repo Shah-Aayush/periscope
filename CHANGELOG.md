@@ -1,5 +1,13 @@
 # Changelog
 
+## 5.14.0
+
+- **Frames.** Pages built from iframes, such as cloud consoles, now read and act as one page. The outline, page text, find and wait include every frame in place, cross-origin ones too. Refs inside a frame start with its name, such as `f2:e12`, and clicks, typing, dropdowns and forms work there as anywhere else. Before, Periscope saw only the outer page: on a console whose forms and terminal sit in frames it could navigate and take screenshots, but could not read or fill anything. A selector is looked up in the page and then in each frame; pass `frame` to pick one. A ref taken before its frame reloaded fails with a plain message instead of reaching the new page. Frames from a site you blocked are not read, and secrets are redacted in every frame.
+- **Type where the focus is.** `browser_type` without a ref or selector sends the text to whatever has keyboard focus, in any frame. Web terminals (xterm.js, cloud shells) and canvas editors have no field to point at: the agent clicks into them, by position if needed, and types. Each line break presses Enter, and `submit` presses Enter at the end. The result says what had focus; when nothing has, it says to click first.
+- **Clicks reach into frames.** A click at x and y gives keyboard focus to what is there, frames included. A popup in the outer page that covers a frame is named before a click would land on it, and `dismissOverlay` closes it as for any other target. When the element is in a frame from another site, the secret hand-over and file upload approval windows name that site too.
+- Fixed: controls nested inside other elements lost their indentation in the outline.
+- This is the first published release since 5.12.0, so it also has the changes listed under 5.12.1 and 5.13.0 in CHANGELOG.md, which were not published on their own.
+
 ## 5.13.0
 
 - **Reads wait until the page is ready.** On a single-page app the first read after opening a page used to come back nearly empty: the shell had loaded, the content had not. Navigating, and every read (snapshot, page text, find), now waits until the page has settled: parsed, no changes for half a second and none of its own requests still open. The wait is at most 5 seconds (8 after navigating); a page that is still loading by then is read anyway, with a plain note such as "still loading after 5 s (12 elements so far, 1 request still open)". A page that is already idle answers at once.
