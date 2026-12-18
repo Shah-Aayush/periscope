@@ -1,5 +1,10 @@
 # Changelog
 
+## 5.14.1
+
+- **Frames a page fills by script.** Consoles that render their app into an iframe with no URL of its own (an empty or missing `src`, filled from the page's script) now read and act like any other frame. Two cases were missed. A frame inside a wrapper with `display: contents`, a common way to host an app shell, was left out of the outline and page text along with everything in it. A frame whose document was written with `document.open()` lost Periscope's frame tag, so it was read only as part of the outer page, and waiting for text inside it never matched. Frames made from a `blob:` URL get Periscope from the start too.
+- A frame that did not answer once is asked again after 15 seconds, instead of never.
+
 ## 5.14.0
 
 - **Frames.** Pages built from iframes, such as cloud consoles, now read and act as one page. The outline, page text, find and wait include every frame in place, cross-origin ones too. Refs inside a frame start with its name, such as `f2:e12`, and clicks, typing, dropdowns and forms work there as anywhere else. Before, Periscope saw only the outer page: on a console whose forms and terminal sit in frames it could navigate and take screenshots, but could not read or fill anything. A selector is looked up in the page and then in each frame; pass `frame` to pick one. A ref taken before its frame reloaded fails with a plain message instead of reaching the new page. Frames from a site you blocked are not read, and secrets are redacted in every frame.
