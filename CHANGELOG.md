@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.14.2
+
+- **Tabs Chrome froze.** Chrome freezes a tab it has kept in the background for a while, and no script runs there until it is woken. Reading such a tab (snapshot, page text, find, typing by ref) used to wait out its time limit and then fail with "The page did not respond", while screenshots and scripts still worked. Periscope now wakes the page first and the read answers at once.
+
 ## 5.14.1
 
 - **Frames a page fills by script.** Consoles that render their app into an iframe with no URL of its own (an empty or missing `src`, filled from the page's script) now read and act like any other frame. Two cases were missed. A frame inside a wrapper with `display: contents`, a common way to host an app shell, was left out of the outline and page text along with everything in it. A frame whose document was written with `document.open()` lost Periscope's frame tag, so it was read only as part of the outer page, and waiting for text inside it never matched. Frames made from a `blob:` URL get Periscope from the start too.
