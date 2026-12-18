@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Terminal</title>
+<style>
+  body { margin: 0; background: #161616; }
+  /* Like xterm.js: the screen is drawn in divs, and keys go to a hidden helper
+     textarea that has no size, no label in view and no stable selector. */
+  .term { position: relative; height: 236px; color: #f4f4f4; font: 13px/1.35 Menlo, monospace; padding: 6px; box-sizing: border-box; overflow: hidden; cursor: text; }
+  .term textarea { position: absolute; opacity: 0; left: -9999em; top: 0; width: 0; height: 0; z-index: -5; resize: none; border: 0; padding: 0; }
+  .row { white-space: pre; }
+</style></head>
+<body>
+<div class="term" aria-label="Terminal screen">
+  <textarea class="helper" aria-label="Terminal input" autocorrect="off" autocapitalize="off" spellcheck="false" tabindex="0"></textarea>
+  <div class="rows"><div class="row">Welcome to the test shell.</div><div class="row current">$ </div></div>
+</div>
+<script>
+  const term = document.querySelector(".term");
+  const ta = term.querySelector("textarea");
+  const rows = term.querySelector(".rows");
+  let line = "";
+  const current = () => rows.querySelector(".current");
+  const draw = () => { current().textContent = `$ ${line}`; };
+  function run() {
+    const cmd = line.trim();
+    const output = cmd.startsWith("echo ") ? cmd.slice(5) : cmd === "whoami" ? "cloudshell-user" : cmd ? `${cmd.split(" ")[0]}: command not found` : null;
+    const done = current();
+    done.classList.remove("current");
+    if (output !== null) { const r = document.createElement("div"); r.className = "row"; r.textContent = output; done.after(r); }
+    line = "";
+    const r = document.createElement("div"); r.className = "row current"; rows.append(r); draw();
+  }
+  // Clicking the screen focuses the helper textarea, as xterm.js does.
+  term.addEventListener("mousedown", (e) => { e.preventDefault(); ta.focus(); });
+  ta.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); run(); }
+    else if (e.key === "Backspace") { e.preventDefault(); line = line.slice(0, -1); draw(); }
+  });
+  // Typed and inserted text arrives as input events; a newline runs the line, like a pty.
+  ta.addEventListener("input", (e) => {
+    const data = e.data ?? ta.value;
+    ta.value = "";
+    for (const ch of data ?? "") { if (ch === "\n" || ch === "\r") run(); else { line += ch; draw(); } }
+  });
+</script>
+</body>
+</html>

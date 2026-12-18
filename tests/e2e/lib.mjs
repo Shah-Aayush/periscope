@@ -71,7 +71,22 @@ export function startServer(port = 8765) {
     res.writeHead(200, { "Content-Type": types[path.extname(file)] ?? "application/octet-stream" });
     fs.createReadStream(file).pipe(res);
   });
-  return new Promise((resolve) => server.listen(port, "127.0.0.1", () => resolve(server)));
+  // The same pages as another site, for frame tests: "localhost" on the next
+  // port is a different site from 127.0.0.1, so Chrome puts its frames in a
+  // process of their own, as it does for a cloud console's frames.
+  const others = [];
+  const listenOther = (host) => new Promise((resolve) => {
+    const other = http.createServer((req, res) => server.emit("request", req, res));
+    other.once("error", () => resolve()); // no IPv6 here, say
+    other.listen(port + 1, host, () => { others.push(other); resolve(); });
+  });
+  const close = server.close.bind(server);
+  server.close = (cb) => { for (const o of others) o.close(); return close(cb); };
+  return new Promise((resolve) => server.listen(port, "127.0.0.1", async () => {
+    await listenOther("127.0.0.1");
+    await listenOther("::1");
+    resolve(server);
+  }));
 }
 
 // ── Chrome ───────────────────────────────────────────────────────────────────

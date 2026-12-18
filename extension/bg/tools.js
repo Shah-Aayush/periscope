@@ -17,6 +17,7 @@ import { waitForReady, countPending, readinessNote } from "./ready.js";
 import { createWatcher, SLICE_DEFAULT_S, SLICE_MAX_S } from "./watch.js";
 import * as approvals from "./approvals.js";
 import { findDestination, secretNameError, buildArgv, isMasked, acceptAllows, humanSize, displayCommand } from "./handover.js";
+import { parseRef, createFrameNames, placeFrames, markBlocked, frameMap, focusedElement, stitchOutline, stitchText, stripMarkers, clampLines } from "./frames.js";
 
 const Sec = globalThis.PeriscopeSecurity;
 
@@ -231,35 +232,56 @@ async function settle(tabId, capMs = READ_CAP_MS) {
 
 // ── Running code in the page ─────────────────────────────────────────────────
 
-async function execOnce(tabId, path, arg) {
+// Runs in the page (each frame): calls globalThis.__periscope[path](arg).
+// name is the frame's name for its refs ("f3"), "" for the top page, or null
+// to leave it as it is. Self-contained: Chrome serializes it.
+function pageCall(p, a, name) {
+  const sl = globalThis.__periscope;
+  if (!sl) return { __missing: true };
+  if (typeof name === "string" && sl.setFrame) sl.setFrame(name);
+  const parts = p.split(".");
+  const fn = parts.pop();
+  const owner = parts.reduce((o, k) => o[k], sl);
+  return owner[fn](a);
+}
+
+const AGENT_FILES = ["security.js", "content-agent.js"];
+const TOP = Object.freeze({ frameId: 0, name: "" });
+
+// A frame is addressed by its document (so a ref from before the frame
+// navigated fails instead of hitting the new page); the top page by frame 0.
+function frameTarget(tabId, frame) {
+  return frame?.documentId && frame.frameId !== 0 ? { tabId, documentIds: [frame.documentId] } : { tabId, frameIds: [frame?.frameId ?? 0] };
+}
+
+async function execOnce(tabId, path, arg, frame) {
   const [res] = await chrome.scripting.executeScript({
-    target: { tabId, frameIds: [0] },
+    target: frameTarget(tabId, frame),
     world: "ISOLATED",
-    func: (p, a) => {
-      const sl = globalThis.__periscope;
-      if (!sl) return { __missing: true };
-      const parts = p.split(".");
-      const name = parts.pop();
-      const owner = parts.reduce((o, k) => o[k], sl);
-      return owner[name](a);
-    },
-    args: [path, arg ?? {}],
+    // A frame's runtime is there from document_start; do not wait for it to finish loading.
+    injectImmediately: !!frame?.name,
+    func: pageCall,
+    args: [path, arg ?? {}, frame?.name ?? ""],
   });
   return res?.result;
 }
 
-/** Call a function on globalThis.__periscope in the tab, injecting it if needed. */
-export async function runInPage(tabId, path, arg, { timeoutMs = 20000 } = {}) {
+/**
+ * Call a function on globalThis.__periscope in the tab, injecting it if needed.
+ * frame: { frameId, documentId, name } of a frame inside the page (from
+ * locate() or frameTree()); default the top page.
+ */
+export async function runInPage(tabId, path, arg, { timeoutMs = 20000, frame = TOP } = {}) {
   // Scripts cannot run while alert/confirm/prompt is showing; say so now
   // instead of waiting out the timeout.
   const open = cdp.pendingDialog(tabId);
   if (open) throw new ToolError(`A JavaScript ${open.type} is blocking the page: "${open.message}". Call browser_handle_dialog.`);
   const attempt = async () => {
-    let result = await execOnce(tabId, path, arg);
+    let result = await execOnce(tabId, path, arg, frame);
     if (result?.__missing) {
       // Tabs opened before the extension was installed or reloaded.
-      await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: ["security.js", "content-agent.js"] });
-      result = await execOnce(tabId, path, arg);
+      await chrome.scripting.executeScript({ target: frameTarget(tabId, frame), files: AGENT_FILES });
+      result = await execOnce(tabId, path, arg, frame);
     }
     return result;
   };
@@ -280,6 +302,9 @@ export async function runInPage(tabId, path, arg, { timeoutMs = 20000 } = {}) {
     if (/Cannot access contents of url "file:/i.test(msg) || /file:\/\//.test(msg)) {
       throw new ToolError("To work on file:// pages, turn on \"Allow access to file URLs\" for Periscope in chrome://extensions.");
     }
+    if (frame?.name && /No document with id|No frame with id|frame was removed|document was removed/i.test(msg)) {
+      throw new ToolError(`Frame ${frame.name} is not on the page any more (it navigated or was removed). Take a new browser_snapshot.`);
+    }
     if (/Frame with ID 0 was removed|No frame with id|frame was removed/i.test(msg)) {
       throw new ToolError("The page navigated while Periscope was working on it. Try again.");
     }
@@ -287,6 +312,207 @@ export async function runInPage(tabId, path, arg, { timeoutMs = 20000 } = {}) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+// ── Frames ───────────────────────────────────────────────────────────────────
+// The page runtime runs in every frame. Reads gather every frame's part and
+// put it where its <iframe> is; actions on a ref inside a frame ("f3:e12") run
+// in that frame, and points it reports are shifted into the top page's
+// viewport, where clicks are sent. See bg/frames.js.
+
+const frameNames = createFrameNames();
+let namesLoaded = chrome.storage.session.get("slFrameNames").then((r) => {
+  const saved = r.slFrameNames ?? {};
+  for (const [tab, v] of Object.entries(saved)) frameNames.state()[tab] ??= v;
+}).catch(() => {});
+let saveNamesTimer = null;
+function saveFrameNames() {
+  clearTimeout(saveNamesTimer);
+  saveNamesTimer = setTimeout(() => chrome.storage.session.set({ slFrameNames: frameNames.state() }).catch(() => {}), 500);
+}
+chrome.tabs.onRemoved.addListener((tabId) => { frameNames.dropTab(tabId); unplaceable.delete(tabId); saveFrameNames(); });
+
+// Frames whose parent never claimed them (no tag arrived), per tab: not retried.
+const unplaceable = new Map();
+
+// null when the tab cannot be read as a whole in time (a busy frame, say);
+// callers then fall back to the top page alone.
+async function frameInfoAll(tabId, post) {
+  const open = cdp.pendingDialog(tabId);
+  if (open) throw new ToolError(`A JavaScript ${open.type} is blocking the page: "${open.message}". Call browser_handle_dialog.`);
+  let timer;
+  try {
+    return await Promise.race([
+      // injectImmediately: the runtime is there from document_start, so a
+      // frame that is still loading (a slow ad) must not hold up the others.
+      chrome.scripting.executeScript({ target: { tabId, allFrames: true }, world: "ISOLATED", injectImmediately: true, func: pageCall, args: ["frameInfo", { post }, null] }),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(null), 4000); }),
+    ]);
+  } catch { return null; } finally { clearTimeout(timer); }
+}
+
+/**
+ * Every frame of the tab that Periscope can read: { frames, placed, top } (see
+ * bg/frames.js). frames: [{ frameId, documentId, name, info, blocked }].
+ */
+async function frameTree(tabId) {
+  await namesLoaded;
+  const settings = await getSettings();
+  let res = await frameInfoAll(tabId, false);
+  if (!res) {
+    // The tab cannot be read as a whole (for example a frame is mid-navigation): the top page only.
+    const info = await runInPage(tabId, "frameInfo", {}).catch(() => null);
+    const top = { frameId: 0, documentId: null, name: "", info: info ?? { children: [] }, blocked: false };
+    return { frames: [top], placed: placeFrames([top]), top, partial: true };
+  }
+  const missing = res.filter((r) => r.result?.__missing).map((r) => r.frameId);
+  if (missing.length) {
+    // Frames loaded before the extension was installed or reloaded.
+    await chrome.scripting.executeScript({ target: { tabId, frameIds: missing }, files: AGENT_FILES }).catch(() => {});
+    res = (await frameInfoAll(tabId, false)) ?? res;
+  }
+  const build = () => res.filter((r) => r.result && !r.result.__missing).map((r) => ({
+    frameId: r.frameId, documentId: r.documentId, info: r.result,
+    name: r.frameId === 0 ? "" : frameNames.nameOf(tabId, r.documentId),
+  }));
+  let frames = build();
+  let placed = placeFrames(frames);
+  const skip = unplaceable.get(tabId) ?? new Set();
+  const waiting = () => frames.filter((f) => !placed.has(f.documentId) && !skip.has(f.documentId));
+  if (waiting().length) {
+    // Tag the child frames (again: a frame that navigated lost its tag) and
+    // give the messages a moment to arrive.
+    res = (await frameInfoAll(tabId, true)) ?? res;
+    for (const ms of [20, 60, 150]) {
+      await sleep(ms);
+      res = (await frameInfoAll(tabId, false)) ?? res;
+      frames = build(); placed = placeFrames(frames);
+      if (!waiting().length) break;
+    }
+    for (const f of waiting()) skip.add(f.documentId);
+    unplaceable.set(tabId, skip);
+  }
+  // Names of documents that are gone are kept for a while: a frame missing
+  // from one read (mid-navigation) keeps its name, and refs into it keep working.
+  if (frameNames.count(tabId) > 300) frameNames.prune(tabId, frames.map((f) => f.documentId));
+  saveFrameNames();
+  markBlocked(frames, placed, (url) => isBlocked(url, settings));
+  frames.sort((a, b) => (a.frameId === 0 ? -1 : b.frameId === 0 ? 1 : a.frameId - b.frameId));
+  return { frames, placed, top: frames.find((f) => f.frameId === 0) };
+}
+
+/** The frames whose content is read on its own (placed, not blocked), top first. */
+function readableFrames(tree) {
+  return tree.frames.filter((f) => f.frameId === 0 || (!f.blocked && tree.placed.get(f.documentId)?.visible));
+}
+
+/** Run path in every readable frame at once: [{ frame, result }] (frames that fail are left out). */
+async function runInFrames(tabId, tree, path, arg, opts = {}) {
+  const frames = readableFrames(tree);
+  const map = frameMap(tree.frames, tree.placed, (f) => f.blocked);
+  const out = await Promise.all(frames.map(async (f) => {
+    // A busy or stuck frame must not hold up the whole read for long.
+    const timeoutMs = f.frameId === 0 ? opts.timeoutMs : Math.min(opts.timeoutMs ?? 5000, 5000);
+    try { return { frame: f, result: await runInPage(tabId, path, { ...arg, frames: map, embedded: f.frameId !== 0 }, { ...opts, timeoutMs, frame: f }) }; }
+    catch (err) { if (f.frameId === 0) throw err; return null; }
+  }));
+  return out.filter(Boolean);
+}
+
+function frameUrl(f) { return redactUrl(f?.info?.url ?? ""); }
+
+/**
+ * Where a ref or selector lives: { frameId, documentId, name, ref, selector }.
+ * A ref names its frame ("f3:e12"); a selector is looked up in the top page
+ * first, then in each frame, unless frame names one.
+ */
+async function locate(tabId, { ref, selector, frame } = {}) {
+  if (ref) {
+    const p = parseRef(ref);
+    if (!p) throw new ToolError(`"${ref}" is not a ref. Refs look like e12, or f2:e12 for an element inside a frame; take them from browser_snapshot or browser_find.`);
+    if (!p.frame) return { ...TOP, ref: p.ref };
+    return { ...(await namedFrame(tabId, p.frame)), ref: `${p.frame}:${p.ref}` };
+  }
+  if (selector) {
+    if (frame && frame !== "top") {
+      if (!/^f\d+$/.test(String(frame))) throw new ToolError(`"${frame}" is not a frame name. Frame names look like f2; browser_snapshot shows them as [frame=f2].`);
+      return { ...(await namedFrame(tabId, String(frame))), selector };
+    }
+    const top = await runInPage(tabId, "hasSelector", { selector });
+    if (top && !top.ok) throw new ToolError(top.error);
+    if (top?.found || frame === "top") return { ...TOP, selector };
+    const tree = await frameTree(tabId);
+    const frames = readableFrames(tree).filter((f) => f.frameId !== 0);
+    const found = await Promise.all(frames.map((f) => runInPage(tabId, "hasSelector", { selector }, { frame: f, timeoutMs: 3000 }).catch(() => null)));
+    const i = found.findIndex((r) => r?.found);
+    if (i >= 0) return { ...frameLoc(frames[i]), selector };
+    return { ...TOP, selector }; // the top page then says nothing matches
+  }
+  return { ...TOP };
+}
+
+const frameLoc = (f) => ({ frameId: f.frameId, documentId: f.documentId, name: f.name, url: f.info?.url ?? null });
+
+async function namedFrame(tabId, name) {
+  const tree = await frameTree(tabId);
+  const f = tree.frames.find((x) => x.name === name);
+  if (!f) throw new ToolError(`Frame ${name} is not on the page any more (it navigated or was removed). Take a new browser_snapshot.`);
+  if (f.blocked) throw new ToolError(`Frame ${name} is on a site the user has blocked (${hostOf(f.info.url) || "inside a blocked frame"}). Periscope will not read or act on it.`);
+  if (!tree.placed.has(f.documentId)) throw new ToolError(`Periscope cannot tell where frame ${name} is on the page. Take a new browser_snapshot.`);
+  return frameLoc(f);
+}
+
+/** Call path in the frame loc points at, with its ref or selector. */
+function inFrame(tabId, loc, path, arg = {}, opts = {}) {
+  return runInPage(tabId, path, { ...arg, ref: loc.ref, selector: loc.selector }, { ...opts, frame: loc });
+}
+
+/**
+ * Shift a result measured inside a frame ({ x, y } and/or rect) into the top
+ * page's viewport, and check that nothing in a parent page covers the frame
+ * at that point. Results from the top page are returned as they are.
+ */
+async function toTopPage(tabId, loc, t, { checkCover = true } = {}) {
+  if (!loc.name || !t?.ok) return t;
+  const tree = await frameTree(tabId);
+  const place = tree.placed.get(loc.documentId);
+  if (!place) return { ok: false, error: `${t.label ?? "That element"} is inside frame ${loc.name}, and Periscope cannot tell where that frame is on the page. Take a new browser_snapshot.` };
+  if (!place.visible) return { ok: false, error: `${t.label ?? "That element"} is inside frame ${loc.name}, which is hidden.` };
+  const { x: ox, y: oy } = place.offset;
+  const out = { ...t };
+  if (Number.isFinite(t.x)) { out.x = Math.round(t.x + ox); out.y = Math.round(t.y + oy); }
+  if (t.rect) out.rect = { ...t.rect, x: Math.round(t.rect.x + ox), y: Math.round(t.rect.y + oy) };
+  if (checkCover && !out.coveredBy && Number.isFinite(out.x)) {
+    // Something in a parent page over the frame (a modal over the iframe) gets the click.
+    for (let i = place.chain.length - 1; i >= 1; i--) {
+      const parent = place.chain[i - 1].frame;
+      const po = tree.placed.get(parent.documentId)?.offset ?? { x: 0, y: 0 };
+      const c = await runInPage(tabId, "frameCover", { tag: place.chain[i].tag, x: out.x - po.x, y: out.y - po.y }, { frame: frameLoc(parent) }).catch(() => null);
+      if (c?.coveredBy) { out.coveredBy = c.coveredBy; out.cover = c.cover; break; }
+    }
+  }
+  return out;
+}
+
+/** A ref or selector as a point in the top page's viewport (any frame). */
+async function locateTarget(tabId, args, { scroll = true } = {}) {
+  const loc = await locate(tabId, args);
+  const t = await inFrame(tabId, loc, "target", { scroll });
+  return { ...(await toTopPage(tabId, loc, t)), loc };
+}
+
+/** The deepest readable frame at a point of the top page's viewport, and the point inside it. */
+async function frameAt(tabId, x, y) {
+  const tree = await frameTree(tabId);
+  let best = { frame: tree.top, x, y, depth: 0 };
+  for (const f of readableFrames(tree)) {
+    const p = tree.placed.get(f.documentId);
+    if (!p?.box || !p.visible) continue;
+    const bx = p.offset.x, by = p.offset.y;
+    if (x < bx || y < by || x >= bx + p.box.width || y >= by + p.box.height) continue;
+    if (p.chain.length > best.depth) best = { frame: f, x: x - bx, y: y - by, depth: p.chain.length };
+  }
+  return best;
 }
 
 const MINIMIZED_SHOT = "Chrome's window is minimized, and Chrome does not draw minimized windows, so it cannot take a screenshot right now. browser_snapshot and browser_get_text still read the page; for a picture, ask the user to restore the Chrome window (it can stay behind other windows).";
@@ -359,8 +585,8 @@ function dialogNote(d) {
   return `A JavaScript ${d.type} opened: "${d.message}". Call browser_handle_dialog to accept or dismiss it.`;
 }
 
-async function targetOf(tabId, args, verb, { allowCovered = false } = {}) {
-  const t = await runInPage(tabId, "target", { ref: args.ref, selector: args.selector });
+async function targetOf(tabId, args, verb, { allowCovered = false, scroll = true } = {}) {
+  const t = await locateTarget(tabId, args, { scroll });
   if (!t?.ok) throw new ToolError(t?.error ?? `Could not find the element to ${verb}.`);
   if (t.coveredBy && !allowCovered) throw new ToolError(coveredMessage(t, verb === "click"));
   return t;
@@ -401,7 +627,7 @@ async function dismissCover(tab, args, t) {
   let now = t;
   while (Date.now() < until) {
     await runInPage(tab.id, "nextFrame", {}, { timeoutMs: 1200 }).catch(() => {});
-    now = await runInPage(tab.id, "target", { ref: args.ref, selector: args.selector });
+    now = await locateTarget(tab.id, args);
     if (!now?.ok) throw new ToolError(`${how}, but then ${now?.error ?? "the target was gone"}`);
     if (!now.coveredBy) return { t: now, how };
     await sleep(100);
@@ -427,7 +653,7 @@ const watcher = createWatcher({
   getTab: (id) => chrome.tabs.get(id).catch(() => null),
   newestTabId: async () => Math.max(0, ...(await chrome.tabs.query({})).map((t) => t.id)),
   newTabs: async (w) => (await chrome.tabs.query({})).filter((t) => t.id > w.baseline.maxTabId && (t.windowId === w.baseline.windowId || t.openerTabId === w.tabId)),
-  checkPage: (tabId, conds) => runInPage(tabId, "watchCheck", conds, { timeoutMs: 3000 }),
+  checkPage: (tabId, conds) => watchCheckFrames(tabId, conds),
   card: {
     show: async (tabId, message) => {
       const tab = await chrome.tabs.get(tabId);
@@ -449,6 +675,19 @@ const watcher = createWatcher({
 });
 chrome.storage.session.get("slWatches").then((r) => watcher.restore(r.slWatches)).catch(() => {});
 chrome.tabs.onUpdated.addListener((tabId, info) => { if (info.url) watcher.sawUrl(tabId, info.url); });
+
+/** browser_watch's page conditions over every frame: text or selector in any, gone from all. */
+async function watchCheckFrames(tabId, conds) {
+  const tree = await frameTree(tabId);
+  const parts = (await runInFrames(tabId, tree, "watchCheck", conds, { timeoutMs: 3000 })).map((p) => p.result ?? {});
+  const out = {};
+  const first = (k) => parts.find((r) => r[k])?.[k];
+  if (conds.text && first("text")) out.text = first("text");
+  if (conds.selector && first("selector")) out.selector = first("selector");
+  if (conds.textGone && parts.length && parts.every((r) => r.textGone)) out.textGone = true;
+  if (conds.selectorGone && parts.length && parts.every((r) => r.selectorGone)) out.selectorGone = true;
+  return out;
+}
 
 /** The user answered a card on a page (from content-agent.js via background.js). */
 export function cardAnswered(tabId, answer) {
@@ -628,7 +867,17 @@ const tools = {
     assertScriptable(tab);
     setWorkingTab(tab.id);
     const note = await settle(tab.id);
-    const out = await runInPage(tab.id, "snapshot", { filter: args.filter ?? "all", maxChars: clampNum(args.maxChars, 1000, 200000, 20000) });
+    const maxChars = clampNum(args.maxChars, 1000, 200000, 20000);
+    const tree = await frameTree(tab.id);
+    const parts = await runInFrames(tab.id, tree, "snapshot", { filter: args.filter ?? "all", maxChars });
+    const top = parts.find((p) => p.frame.frameId === 0)?.result ?? "";
+    const children = parts.filter((p) => p.frame.frameId !== 0);
+    let out = stitchOutline(top, new Map(children.map((p) => [p.frame.name, p.result])));
+    const urls = new Map(tree.frames.map((f) => [f.name, frameUrl(f)]));
+    out = out.replace(/\[frame=(f\d+)\]/g, (m, n) => `${m}${urls.get(n) ? ` ${urls.get(n).slice(0, 120)}` : ""}`);
+    const shown = [...out.matchAll(/\[frame=(f\d+)\]/g)].map((m) => m[1]);
+    if (shown.length) out = out.replace("\n\n", `\nFrames: ${shown.length}. Refs inside a frame start with its name (for example ${shown[0]}:e1); use them like any other ref.\n\n`);
+    out = clampLines(stripMarkers(Sec.redactString(out)), maxChars, `… outline truncated at ${maxChars} characters. Use filter:"interactive" or browser_find to narrow it.`);
     return text(`${note ? `${note}\n` : ""}${out}\nTab id: ${tab.id}`);
   },
 
@@ -636,7 +885,15 @@ const tools = {
     const tab = await resolveTab(args);
     assertScriptable(tab);
     const note = await settle(tab.id);
-    const out = await runInPage(tab.id, "getText", { maxChars: clampNum(args.maxChars, 1000, 300000, 30000) });
+    const maxChars = clampNum(args.maxChars, 1000, 300000, 30000);
+    const tree = await frameTree(tab.id);
+    const parts = await runInFrames(tab.id, tree, "getText", { maxChars });
+    const top = parts.find((p) => p.frame.frameId === 0)?.result ?? "";
+    const byName = new Map(tree.frames.map((f) => [f.name, f]));
+    const describeFrame = (n) => { const f = byName.get(n); const t = f?.info?.title ? ` "${String(f.info.title).slice(0, 80)}"` : ""; return `Frame ${n}${t} ${frameUrl(f).slice(0, 120)}`.trim(); };
+    let out = stitchText(top, new Map(parts.filter((p) => p.frame.frameId !== 0).map((p) => [p.frame.name, p.result])), describeFrame);
+    out = stripMarkers(Sec.redactString(out));
+    if (out.length > maxChars) out = `${out.slice(0, maxChars)}\n\n… truncated at ${maxChars} characters.`;
     return text(`${note ? `${note}\n` : ""}${out}`);
   },
 
@@ -644,7 +901,18 @@ const tools = {
     const tab = await resolveTab(args);
     assertScriptable(tab);
     const note = await settle(tab.id);
-    const { matches, total } = await runInPage(tab.id, "find", { query: args.query, limit: clampNum(args.limit, 1, 100, 20) });
+    const limit = clampNum(args.limit, 1, 100, 20);
+    const tree = await frameTree(tab.id);
+    const parts = await runInFrames(tab.id, tree, "find", { query: args.query, limit });
+    let total = 0;
+    const matches = [];
+    for (const { frame, result } of parts) {
+      total += result?.total ?? 0;
+      const off = tree.placed.get(frame.documentId)?.offset ?? { x: 0, y: 0 };
+      for (const m of result?.matches ?? []) {
+        if (matches.length < limit) matches.push(`${m.line} at (${Math.round(m.x + off.x)}, ${Math.round(m.y + off.y)})${frame.name ? ` in frame ${frame.name}` : ""}`);
+      }
+    }
     if (!matches.length) return text(`${note ? `${note}\n` : ""}Nothing on the page matches "${args.query}".`);
     return text(`${note ? `${note}\n` : ""}${total} match${total === 1 ? "" : "es"} for "${args.query}"${total > matches.length ? ` (showing ${matches.length})` : ""}:\n${matches.join("\n")}`);
   },
@@ -654,12 +922,12 @@ const tools = {
     assertScriptable(tab);
     setWorkingTab(tab.id);
     await ensureVisible(tab);
-    let point, label, first = "";
+    let point, label, first = "", loc = null;
     if (args.ref || args.selector) {
       let t = await targetOf(tab.id, args, "click", { allowCovered: !!args.dismissOverlay });
       if (t.coveredBy) { const d = await dismissCover(tab, args, t); t = d.t; first = `${d.how}. Then: `; }
       if (t.disabled) throw new ToolError(`${first}${t.label} is disabled.`);
-      point = { x: t.x, y: t.y }; label = t.label;
+      point = { x: t.x, y: t.y }; label = t.label; loc = t.loc;
     } else if (Number.isFinite(args.x) && Number.isFinite(args.y)) {
       point = { x: Math.round(args.x), y: Math.round(args.y) }; label = `(${point.x}, ${point.y})`;
     } else throw new ToolError("Pass a ref, a selector, or x and y.");
@@ -671,7 +939,13 @@ const tools = {
       if (dialog) { await cursorDone(tab.id); return text(`${first}Clicked ${label}. ${dialogNote(dialog)}`); }
     } else {
       await cursorClick(tab.id, point);
-      const r = await runInPage(tab.id, "domClick", { ref: args.ref, selector: args.selector, x: point.x, y: point.y, doubleClick: args.doubleClick });
+      let r;
+      if (loc) r = await inFrame(tab.id, loc, "domClick", { doubleClick: args.doubleClick });
+      else {
+        // A point may fall inside a frame: click there, at the point inside it.
+        const at = await frameAt(tab.id, point.x, point.y);
+        r = await runInPage(tab.id, "domClick", { x: at.x, y: at.y, doubleClick: args.doubleClick }, { frame: frameLoc(at.frame) });
+      }
       if (!r?.ok) throw new ToolError(r?.error ?? "Click failed.");
     }
     await cursorDone(tab.id);
@@ -685,20 +959,22 @@ const tools = {
     setWorkingTab(tab.id);
     if (typeof args.text !== "string") throw new ToolError("Pass the text to type.");
     await ensureVisible(tab);
+    if (!args.ref && !args.selector) return typeFocused(tab, args);
     const t = await typeInto(tab.id, args, args.text, args.clear !== false);
+    const at = { ...t.loc, ref: t.ref, selector: undefined };
     let after = "";
     if (args.submit) {
       if (await useCdp(tab.id)) {
         const dialog = await cdp.guardDialog(tab.id, () => cdp.pressKey(tab.id, "Enter"));
         if (dialog) { await cursorDone(tab.id); return text(`Typed into ${t.label} and pressed Enter. ${dialogNote(dialog)}`); }
       } else {
-        const r = await runInPage(tab.id, "domSubmit", { ref: t.ref });
+        const r = await inFrame(tab.id, at, "domSubmit");
         if (!r?.ok) throw new ToolError(`Typed into ${t.label}, but could not submit: ${r?.error ?? "unknown error"}`);
       }
       after = await afterAction(tab.id, tab.url);
     }
     await cursorDone(tab.id);
-    const v = await runInPage(tab.id, "readValue", { ref: t.ref }).catch(() => null);
+    const v = await inFrame(tab.id, at, "readValue").catch(() => null);
     const shown = v?.ok ? ` Field now contains: "${v.value}".` : "";
     return text(`Typed into ${t.label}.${shown}${args.submit ? " Pressed Enter." : ""}${after ? ` ${after}` : ""}`);
   },
@@ -714,21 +990,22 @@ const tools = {
     for (const f of fields) {
       const id = f.ref ?? f.selector;
       try {
-        const kind = await runInPage(tab.id, "fieldKind", { ref: f.ref, selector: f.selector });
+        const loc = await locate(tab.id, f);
+        const kind = await inFrame(tab.id, loc, "fieldKind");
         if (kind?.error) throw new ToolError(kind.error);
         if (kind.kind === "select") {
           const values = Array.isArray(f.value) ? f.value.map(String) : [String(f.value)];
-          const r = await runInPage(tab.id, "selectOption", { ref: f.ref, selector: f.selector, values });
+          const r = await inFrame(tab.id, loc, "selectOption", { values });
           if (!r?.ok) throw new ToolError(r?.error);
           results.push(`ok  ${id}: selected ${r.selected.join(", ")}`);
         } else if (kind.kind === "check") {
           const want = f.value === true || f.value === "true" || f.value === "on" || f.value === 1;
-          const r = await runInPage(tab.id, "setChecked", { ref: f.ref, selector: f.selector, checked: want });
+          const r = await inFrame(tab.id, loc, "setChecked", { checked: want });
           if (!r?.ok) throw new ToolError(r?.error);
-          if (r.needsClick) await tools.browser_click({ ref: f.ref, selector: f.selector, tabId: tab.id });
+          if (r.needsClick) await tools.browser_click({ ref: f.ref, selector: f.selector, frame: loc.name || "top", tabId: tab.id });
           results.push(`ok  ${id}: ${want ? "checked" : "unchecked"}`);
         } else {
-          await typeInto(tab.id, f, String(f.value ?? ""), true, true);
+          await typeInto(tab.id, { ...f, frame: loc.name || "top" }, String(f.value ?? ""), true, true);
           results.push(`ok  ${id}: typed`);
         }
       } catch (err) {
@@ -748,7 +1025,7 @@ const tools = {
     assertScriptable(tab);
     const t = await targetOf(tab.id, args, "select");
     await showCursor(tab.id, t, `Choosing ${(args.values ?? []).join(", ")}`);
-    const r = await runInPage(tab.id, "selectOption", { ref: args.ref, selector: args.selector, values: args.values ?? [] });
+    const r = await inFrame(tab.id, t.loc, "selectOption", { values: args.values ?? [] });
     await cursorDone(tab.id);
     if (!r?.ok) throw new ToolError(r?.error ?? "Could not select.");
     return text(`Selected ${r.selected.join(", ")} in ${t.label}.`);
@@ -790,7 +1067,7 @@ const tools = {
     const tab = await resolveTab(args);
     assertScriptable(tab);
     const from = await targetOf(tab.id, { ref: args.fromRef, selector: args.fromSelector }, "drag");
-    const to = await runInPage(tab.id, "target", { ref: args.toRef, selector: args.toSelector, scroll: false });
+    const to = await locateTarget(tab.id, { ref: args.toRef, selector: args.toSelector }, { scroll: false });
     if (!to?.ok) throw new ToolError(to?.error ?? "Drop target not found.");
     if (!(await useCdp(tab.id))) throw new ToolError("Drag needs chrome.debugger, which is blocked in this browser.");
     await ensureVisible(tab);
@@ -807,7 +1084,7 @@ const tools = {
     const tab = await resolveTab(args);
     assertScriptable(tab);
     if (args.ref || args.selector) {
-      const t = await runInPage(tab.id, "target", { ref: args.ref, selector: args.selector });
+      const t = await locateTarget(tab.id, args);
       if (!t?.ok) throw new ToolError(t?.error);
       return text(`Scrolled ${t.label} into view.`);
     }
@@ -841,7 +1118,7 @@ const tools = {
     if (scriptable) await runInPage(tab.id, "overlay.setVisible", false, { timeoutMs: 2000 }).catch(() => {});
     try {
       if (args.ref || args.selector) {
-        const t = await runInPage(tab.id, "target", { ref: args.ref, selector: args.selector });
+        const t = await locateTarget(tab.id, args);
         if (!t?.ok) throw new ToolError(t?.error);
         const info = await runInPage(tab.id, "pageInfo");
         if (!(await useCdp(tab.id))) throw new ToolError("Element screenshots need chrome.debugger, which is blocked in this browser.");
@@ -902,8 +1179,15 @@ const tools = {
     while (Date.now() < deadline) {
       try {
         await waitForLoad(tab.id, deadline - Date.now());
-        const r = await runInPage(tab.id, "waitFor", { text: args.text, textGone: args.textGone, selector: args.selector, timeoutMs: Math.max(100, deadline - Date.now()) }, { timeoutMs: timeoutMs + 2000 });
-        if (r?.ok) return text(`Condition met after ${timeoutMs - (deadline - Date.now())}ms.`);
+        // Checked in every frame: text shows in any of them, textGone in none, selector in any.
+        let tree = null, treeAt = 0;
+        while (Date.now() < deadline) {
+          if (!tree || Date.now() - treeAt > 1000) { tree = await frameTree(tab.id); treeAt = Date.now(); }
+          const parts = (await runInFrames(tab.id, tree, "waitCheck", { text: args.text, textGone: args.textGone, selector: args.selector }, { timeoutMs: 3000 })).map((p) => p.result ?? {});
+          const ok = (!args.text || parts.some((r) => r.text)) && (!args.textGone || parts.every((r) => r.textGone)) && (!args.selector || parts.some((r) => r.selector));
+          if (ok) return text(`Condition met after ${timeoutMs - (deadline - Date.now())}ms.`);
+          await sleep(200);
+        }
         break;
       } catch (err) {
         if (!/navigated/.test(err.message)) throw err;
@@ -1054,7 +1338,7 @@ const tools = {
     const tab = await resolveTab(args);
     assertScriptable(tab);
     await ensureVisible(tab);
-    const t = await runInPage(tab.id, "target", { ref: args.ref, selector: args.selector });
+    const t = await locateTarget(tab.id, args);
     if (!t?.ok) throw new ToolError(t?.error);
     await runInPage(tab.id, "overlay.highlight", { rect: t.rect, text: args.label ?? t.label, durationMs: clampNum(args.durationMs, 500, 30000, 4000) });
     return text(`Pointed at ${t.label}.`);
@@ -1093,13 +1377,15 @@ const tools = {
     if (!args.ref && !args.selector) throw new ToolError("Pass the ref of the element that holds the value (from browser_snapshot or browser_find).");
     const tab = await resolveTab(args);
     assertScriptable(tab);
-    const el = await runInPage(tab.id, "secretTarget", { ref: args.ref, selector: args.selector });
+    const loc = await locate(tab.id, args);
+    const el = await toTopPage(tab.id, loc, await inFrame(tab.id, loc, "secretTarget"), { checkCover: false });
     if (!el?.ok) throw new ToolError(el?.error ?? "Could not find the element that holds the value.");
     let reveal = null;
     if (args.revealRef) {
-      reveal = await runInPage(tab.id, "target", { ref: args.revealRef, scroll: false });
+      reveal = await locateTarget(tab.id, { ref: args.revealRef }, { scroll: false });
       if (!reveal?.ok) throw new ToolError(`revealRef: ${reveal?.error ?? "not found"}`);
     }
+    const frameOrigin = loc.name ? frameOriginOf(loc) : null;
 
     // The user approves each hand-over, in a window only they can answer.
     await ensureVisible(tab);
@@ -1111,6 +1397,7 @@ const tools = {
       title: "Send a value from this page to a command on your computer?",
       rows: [
         ["From site", origin],
+        ...(frameOrigin && frameOrigin !== origin ? [["In a frame from", frameOrigin]] : []),
         ["Element", `${el.label}${el.password ? " (password field)" : ""}`, true],
         ...(reveal ? [["Show button", `${reveal.label}, clicked to show the value and again to hide it`, true]] : []),
         ["Destination", dest.name, true],
@@ -1133,7 +1420,7 @@ const tools = {
     let revealed = false;
     try {
       if (reveal) { await tools.browser_click({ ref: args.revealRef, tabId: tab.id }); revealed = true; }
-      const r = await runInPage(tab.id, "readSecret", { ref: args.ref, selector: args.selector, path: el.path });
+      const r = await inFrame(tab.id, loc, "readSecret", { path: el.path });
       if (!r?.ok) throw new ToolError(r?.error ?? "Could not read the value.");
       if (isMasked(r.value)) throw new ToolError(`${el.label} shows only a masked value${reveal ? ", even after clicking the show button" : ""}. Pass revealRef: the ref of the button that shows it.`);
       value = r.value;
@@ -1141,7 +1428,7 @@ const tools = {
       if (revealed) {
         // Hide it again, and check that it is hidden.
         await tools.browser_click({ ref: args.revealRef, tabId: tab.id }).catch(() => {});
-        const after = await runInPage(tab.id, "readSecret", { ref: args.ref, selector: args.selector, path: el.path }).catch(() => null);
+        const after = await inFrame(tab.id, loc, "readSecret", { path: el.path }).catch(() => null);
         hidden = !(after?.ok && (!value || after.value === value));
       }
       if (value) rememberSecret(value);
@@ -1166,8 +1453,10 @@ const tools = {
     if (!args.ref && !args.selector) throw new ToolError("Pass the ref of the file input, or of its Choose file button or drop zone.");
     const tab = await resolveTab(args);
     assertScriptable(tab);
-    const target = await runInPage(tab.id, "fileTarget", { ref: args.ref, selector: args.selector });
+    const loc = await locate(tab.id, args);
+    const target = await toTopPage(tab.id, loc, await inFrame(tab.id, loc, "fileTarget"), { checkCover: false });
     if (!target?.ok) throw new ToolError(target?.error ?? "Could not find the file input.");
+    const frameOrigin = loc.name ? frameOriginOf(loc) : null;
     // The helper checks the path: a regular file inside an allowed folder once
     // links are resolved, not hidden, not too large.
     const file = await host.request({ type: "file_check", path: args.path, roots });
@@ -1187,6 +1476,7 @@ const tools = {
         ["Size", humanSize(file.size), true],
         ["From", file.realPath],
         ["To site", origin],
+        ...(frameOrigin && frameOrigin !== origin ? [["In a frame from", frameOrigin]] : []),
         ["Page", tab.title || "(untitled)", true],
         ["Field", target.label, true],
       ],
@@ -1207,7 +1497,7 @@ const tools = {
     const read = await host.request({ type: "file_read", path: args.path, roots, fileId: file.id }, { onData: (d) => chunks.push(d), timeoutMs: 120000 });
     if (!read) throw new ToolError("Periscope's helper did not answer while reading the file. Run `node scripts/setup.mjs --doctor`.");
     if (!read.ok) throw new ToolError(read.reason);
-    const r = await runInPage(tab.id, "setFile", { ref: target.inputRef, path: target.path, name: read.name, mime: read.mime, lastModified: read.lastModified, b64: chunks.join("") }, { timeoutMs: 60000 });
+    const r = await runInPage(tab.id, "setFile", { ref: target.inputRef, path: target.path, name: read.name, mime: read.mime, lastModified: read.lastModified, b64: chunks.join("") }, { timeoutMs: 60000, frame: loc });
     if (!r?.ok) throw new ToolError(r?.error ?? "Could not put the file on the page.");
     const after = await afterAction(tab.id, tab.url);
     return text(`Put ${read.name} (${humanSize(read.size)}) on ${target.label}. If the page has its own Upload or Submit button, it still needs a click.${after ? ` ${after}` : ""}`);
@@ -1257,12 +1547,17 @@ const tools = {
 // ── Shared helpers ───────────────────────────────────────────────────────────
 
 async function typeInto(tabId, args, value, clear, quick = false) {
-  const t = await runInPage(tabId, "prepareType", { ref: args.ref, selector: args.selector, clear });
+  const loc = await locate(tabId, args);
+  const prepare = async () => toTopPage(tabId, loc, await inFrame(tabId, loc, "prepareType", { clear }));
+  let t = await prepare();
   if (!t?.ok) throw new ToolError(t?.error ?? "Could not find the field.");
   if (t.coveredBy) throw new ToolError(coveredMessage(t, false));
-  if (!t.editable && !["INPUT", "TEXTAREA"].includes(t.tag)) {
-    // Not obviously editable: click it so custom widgets can take focus.
+  if ((!t.editable && !["INPUT", "TEXTAREA"].includes(t.tag)) || !(await hasKeyboardFocus(tabId, loc, t))) {
+    // Not obviously editable, or focus() did not take (Chrome keeps focus out
+    // of a frame the user has not used yet): click it, as a user would.
     await tools.browser_click({ ref: t.ref, tabId });
+    t = await prepare();
+    if (!t?.ok) throw new ToolError(t?.error ?? "Could not find the field.");
   }
   const preview = value.length > 28 ? `${value.slice(0, 28)}…` : value;
   await showCursor(tabId, t, `Typing "${t.type === "password" ? "••••" : preview}"`, true, quick ? 140 : undefined);
@@ -1270,10 +1565,90 @@ async function typeInto(tabId, args, value, clear, quick = false) {
     if (clear && value === "") await cdp.pressKey(tabId, "Delete");
     else await cdp.insertText(tabId, value);
   } else {
-    const r = await runInPage(tabId, "domType", { ref: t.ref, text: value, clear });
+    const r = await inFrame(tabId, { ...loc, ref: t.ref, selector: undefined }, "domType", { text: value, clear });
     if (!r?.ok) throw new ToolError(r?.error ?? "Typing failed.");
   }
-  return t;
+  return { ...t, loc };
+}
+
+/**
+ * Whether keys typed now reach the field: it is the focused element of its
+ * frame, and in a frame each parent's focus is on the <iframe> that holds it.
+ */
+async function hasKeyboardFocus(tabId, loc, t) {
+  if (!t.focused) return false;
+  if (!loc.name) return true;
+  const f = focusedElement((await frameTree(tabId)).frames);
+  return !f.unknown && f.frame?.documentId === loc.documentId && !!f.active;
+}
+
+/**
+ * The origin of the page shown in a frame, for approval windows. The window
+ * must name it, so an unknown one stops the hand-over.
+ */
+function frameOriginOf(loc) {
+  let origin = null;
+  try { origin = new URL(loc.url).origin; } catch {}
+  if (!origin || origin === "null") {
+    // about:blank, srcdoc and the like: their content belongs to the page that made them.
+    if (/^(about:|blob:|data:)/i.test(String(loc.url ?? ""))) return `${String(loc.url).split(/[?#]/)[0]} (made by the page around it)`;
+    throw new ToolError("Periscope cannot tell which site that frame shows, so it will not ask for this approval. Take a new browser_snapshot and try again.");
+  }
+  return origin;
+}
+
+/**
+ * browser_type without a ref or selector: the text goes to whatever has
+ * keyboard focus, in any frame, through CDP (Input.insertText), as an IME
+ * would send it. For web terminals (xterm.js) and editors with no field to
+ * point at: click into them first, then type. Nothing is cleared unless the
+ * agent asks for it.
+ */
+async function typeFocused(tab, args) {
+  if (!(await useCdp(tab.id))) throw new ToolError("Typing without a ref or selector sends the text to whatever has focus, which needs chrome.debugger, and that is blocked in this browser. Pass the field's ref or selector instead.");
+  const tree = await frameTree(tab.id);
+  const f = focusedElement(tree.frames);
+  if (f.frame?.blocked) throw new ToolError(`The focus is in a frame on a site the user has blocked (${hostOf(f.frame.info.url) || "inside a blocked frame"}). Periscope will not type there.`);
+  const blockedSites = (await getSettings()).blockedSites ?? [];
+  if (f.unknown && (tree.frames.some((x) => x.blocked) || (tree.partial && blockedSites.length))) {
+    throw new ToolError("The focus is in a frame Periscope cannot read, and the page may have frames from a site the user blocked, so Periscope will not type there. Click the field you mean first, or pass its ref.");
+  }
+  if (!f.unknown && !f.active) {
+    throw new ToolError("Nothing on the page has focus, so the text would go nowhere. Click where you want to type first (browser_click with a ref, or with x and y for a terminal or canvas), then call browser_type without a ref again.");
+  }
+  const local = f.active ? parseRef(f.active.ref)?.ref : null;
+  const ref = local ? (f.frame.name ? `${f.frame.name}:${local}` : local) : null;
+  const where = f.unknown ? "an element inside a frame Periscope cannot read"
+    : `${f.active.label}${ref ? ` [ref=${ref}]` : ""}${f.frame.name ? ` in frame ${f.frame.name}` : ""}`;
+  const value = args.text;
+  const preview = f.active?.password ? "••••" : value.length > 28 ? `${value.slice(0, 28)}…` : value;
+  await runInPage(tab.id, "overlay.activity", `Typing "${preview}"`).catch(() => {});
+  if (args.clear === true) {
+    const os = (await chrome.runtime.getPlatformInfo().catch(() => ({})))?.os;
+    await cdp.pressKey(tab.id, os === "mac" ? "Meta+A" : "Control+A");
+    if (value === "") await cdp.pressKey(tab.id, "Delete");
+  }
+  // A newline is sent as Enter, as typing it would: a terminal runs each line.
+  const lines = value.split(/\r\n|\r|\n/);
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i]) await cdp.insertText(tab.id, lines[i]);
+    if (i < lines.length - 1) {
+      const dialog = await cdp.guardDialog(tab.id, () => cdp.pressKey(tab.id, "Enter"));
+      if (dialog) return text(`Typed into ${where}, which had focus, up to line ${i + 1}, and pressed Enter. ${dialogNote(dialog)}`);
+    }
+  }
+  let after = "";
+  if (args.submit) {
+    const dialog = await cdp.guardDialog(tab.id, () => cdp.pressKey(tab.id, "Enter"));
+    if (dialog) return text(`Typed into ${where}, which had focus, and pressed Enter. ${dialogNote(dialog)}`);
+    after = await afterAction(tab.id, tab.url);
+  }
+  let shown = "";
+  if (ref && f.active.editable && !args.submit) {
+    const v = await runInPage(tab.id, "readValue", { ref }, { frame: frameLoc(f.frame) }).catch(() => null);
+    if (v?.ok) shown = ` Field now contains: "${v.value}".`;
+  }
+  return text(`Typed ${value.length} character${value.length === 1 ? "" : "s"} into ${where}, which had focus.${shown}${args.submit ? " Pressed Enter." : ""}${after ? ` ${after}` : ""}`);
 }
 
 function normalizeUrl(u) {

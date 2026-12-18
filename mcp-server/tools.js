@@ -9,8 +9,9 @@
 
 const tabId = { type: "number", description: "Tab to act on. Defaults to the tab Periscope is working in (the active tab if none)." };
 const target = {
-  ref: { type: "string", description: "Element ref from browser_snapshot or browser_find, e.g. \"e12\". Preferred." },
-  selector: { type: "string", description: "CSS selector, used when no ref is available." },
+  ref: { type: "string", description: "Element ref from browser_snapshot or browser_find, e.g. \"e12\", or \"f2:e12\" for an element inside a frame. Preferred." },
+  selector: { type: "string", description: "CSS selector, used when no ref is available. Looked up in the top page, then in each frame." },
+  frame: { type: "string", description: "With a selector: the frame to look in, e.g. \"f2\" from browser_snapshot, or \"top\". Default: the top page, then each frame." },
 };
 const point = {
   x: { type: "number", description: "Viewport x in CSS pixels (only when no ref or selector)." },
@@ -49,7 +50,7 @@ const TOOLS = [
   },
   {
     name: "browser_snapshot",
-    description: "Accessibility-style outline of the page: roles, names, values and states, with a ref (e.g. e12) on every element you can act on. The best way to understand a page before clicking or typing. Refs stay valid until the page navigates. Like every read, it first waits (at most 5 s) for the page to settle, and says so if it had not.",
+    description: "Accessibility-style outline of the page: roles, names, values and states, with a ref (e.g. e12) on every element you can act on. Frames (iframes, cross-origin too) are shown in place, and refs inside one start with its name (f2:e12). The best way to understand a page before clicking or typing. Refs stay valid until the page, or their frame, navigates. Like every read, it first waits (at most 5 s) for the page to settle, and says so if it had not.",
     inputSchema: {
       type: "object",
       properties: {
@@ -62,7 +63,7 @@ const TOOLS = [
   },
   {
     name: "browser_get_text",
-    description: "Readable text of the page as Markdown (headings, paragraphs, lists, tables, links). Secrets such as tokens and API keys are redacted.",
+    description: "Readable text of the page as Markdown (headings, paragraphs, lists, tables, links), frames included in place. Secrets such as tokens and API keys are redacted.",
     inputSchema: {
       type: "object",
       properties: { tabId, maxChars: { type: "number", description: "Default 30000." } },
@@ -71,7 +72,7 @@ const TOOLS = [
   },
   {
     name: "browser_find",
-    description: "Find elements whose visible text, label, placeholder or selector matches a query. Returns refs you can pass to other tools.",
+    description: "Find elements whose visible text, label, placeholder or selector matches a query, in the page and in its frames. Returns refs you can pass to other tools, and where each one is in the viewport.",
     inputSchema: {
       type: "object",
       properties: {
@@ -85,7 +86,7 @@ const TOOLS = [
   },
   {
     name: "browser_click",
-    description: "Click an element with a real mouse event. The user sees an animated cursor move to the target first. If something covers the target, the error names it and its close control.",
+    description: "Click an element with a real mouse event, in the page or inside a frame. The user sees an animated cursor move to the target first. If something covers the target, the error names it and its close control. A click at x and y also gives keyboard focus to what is there, frames included.",
     inputSchema: {
       type: "object",
       properties: {
@@ -100,13 +101,13 @@ const TOOLS = [
   },
   {
     name: "browser_type",
-    description: "Type text into an input, textarea or editable element. Replaces existing text by default.",
+    description: "Type text into an input, textarea or editable element, in the page or inside a frame. Replaces existing text by default. Without ref or selector, the text goes to whatever has keyboard focus, as is: use that for web terminals and editors with no field to point at (click into them first, by x and y if needed); there a newline is sent as Enter, and submit presses Enter at the end.",
     inputSchema: {
       type: "object",
       properties: {
         ...target, tabId,
         text: { type: "string" },
-        clear: { type: "boolean", description: "Replace existing text. Default true." },
+        clear: { type: "boolean", description: "Replace existing text. Default true with a ref or selector, false without one." },
         submit: { type: "boolean", description: "Press Enter afterwards. Default false." },
       },
       required: ["text"],

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Key pairs</title>
+<style>body { font: 14px system-ui, sans-serif; margin: 12px; } code { background: #f4f4f4; }</style></head>
+<body>
+<h2>Import key pair</h2>
+<form id="import">
+  <label>Key pair name <input id="key-name" name="name" placeholder="my-key"></label><br><br>
+  <label>Region <select id="region"><option value="us-east-1">US East</option><option value="ap-south-1">Asia Pacific (Mumbai)</option></select></label>
+  <button id="import-btn" type="submit">Import key pair</button>
+</form>
+<p id="result">No key pair imported.</p>
+<p>Example token: <code>ghp_abcdefghijklmnopqrstuvwxyz0123456789</code></p>
+<iframe title="Card details" width="320" height="80" srcdoc="<p>Nested card form</p><label>Card holder <input id='holder'></label>"></iframe>
+<script>
+  document.getElementById("import").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const name = document.getElementById("key-name").value;
+    const region = document.getElementById("region").value;
+    setTimeout(() => { document.getElementById("result").textContent = `Imported key pair ${name} in ${region}`; }, 400);
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Same-origin settings</title>
+<style>body { font: 14px system-ui, sans-serif; margin: 12px; }</style></head>
+<body>
+<h2>Settings</h2>
+<label>City <input id="city" placeholder="City"></label>
+<button id="save-city" type="button">Save city</button>
+<p id="saved">Nothing saved yet.</p>
+<script>
+  document.getElementById("save-city").addEventListener("click", () => {
+    document.getElementById("saved").textContent = `Saved city: ${document.getElementById("city").value}`;
+  });
+</script>
+</body>
+</html>

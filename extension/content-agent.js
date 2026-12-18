@@ -33,8 +33,131 @@
   }
 
   function byRef(ref) {
-    const el = refToEl.get(String(ref).replace(/^ref=/, ""))?.deref();
+    const el = refToEl.get(String(ref).replace(/^ref=/, "").replace(/^f\d+:/, ""))?.deref();
     return el && el.isConnected ? el : null;
+  }
+
+  // Inside an iframe, refs carry the frame's name ("f3:e12") so the service
+  // worker can route an action to this frame. The service worker names each
+  // frame's document and passes the name with every call; the top page has none.
+  let frameName = "";
+  function setFrame(name) { if (typeof name === "string") frameName = name; }
+  function label(el) { return frameName ? `${frameName}:${refFor(el)}` : refFor(el); }
+
+  // ── Frames ─────────────────────────────────────────────────────────────────
+  // Chrome gives a content script no way to tell which frame id an <iframe>
+  // element holds, so each frame learns its place by a tag: the parent frame's
+  // agent gives every <iframe> a random tag and posts it into that frame, whose
+  // agent keeps it. The service worker then matches each frame's tag with the
+  // parent that issued it, which gives the frame tree and where each frame
+  // sits on the page. Cross-origin frames included.
+
+  const TAG_KEY = "__periscopeFrameTag";
+  const TAG_RE = /^pf[0-9a-f]{24}$/;
+  let ownTag = null;
+  const tagToFrame = new Map(); // tag -> WeakRef<HTMLIFrameElement>
+  const frameToTag = new WeakMap();
+
+  try {
+    addEventListener("message", (e) => {
+      if (window.parent === window || e.source !== window.parent) return;
+      const t = e.data && typeof e.data === "object" ? e.data[TAG_KEY] : null;
+      if (typeof t !== "string" || !TAG_RE.test(t)) return;
+      ownTag = t;
+      // The page has no use for it; keep it out of the page's own handlers.
+      e.stopImmediatePropagation();
+    }, true);
+  } catch {}
+
+  function tagOf(fe) {
+    let t = frameToTag.get(fe);
+    if (t) return t;
+    const bytes = crypto.getRandomValues(new Uint8Array(12));
+    t = `pf${[...bytes].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+    frameToTag.set(fe, t);
+    tagToFrame.set(t, new WeakRef(fe));
+    return t;
+  }
+
+  function frameByTag(tag) {
+    const fe = tagToFrame.get(tag)?.deref();
+    return fe && fe.isConnected ? fe : null;
+  }
+
+  const isFrameEl = (el) => el.tagName === "IFRAME" || el.tagName === "FRAME";
+
+  /** Every <iframe>/<frame> in this document, open shadow roots included. */
+  function frameElements(root = document, out = []) {
+    for (const el of root.querySelectorAll("*")) {
+      if (isFrameEl(el)) out.push(el);
+      if (el.shadowRoot) frameElements(el.shadowRoot, out);
+    }
+    return out;
+  }
+
+  /** The focused element, through open shadow roots. */
+  function deepActive() {
+    let a = document.activeElement;
+    while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
+    return a;
+  }
+
+  function isEditable(el) {
+    return !!el && (el.isContentEditable || el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && !["checkbox", "radio", "submit", "button", "reset", "image", "file", "range", "color"].includes(el.type)));
+  }
+
+  /**
+   * This frame's tag, its child frames (tag and content box in this frame's
+   * viewport), and what has focus here. post: tag the child frames again (a
+   * child that navigated has lost its tag).
+   */
+  function frameInfo({ post = false } = {}) {
+    const children = [];
+    for (const fe of frameElements()) {
+      const tag = tagOf(fe);
+      if (post) { try { fe.contentWindow?.postMessage({ [TAG_KEY]: tag }, "*"); } catch {} }
+      const r = fe.getBoundingClientRect();
+      let pl = 0, pt = 0;
+      try { const cs = getComputedStyle(fe); pl = parseFloat(cs.paddingLeft) || 0; pt = parseFloat(cs.paddingTop) || 0; } catch {}
+      children.push({
+        tag, visible: isVisible(fe),
+        x: r.left + fe.clientLeft + pl, y: r.top + fe.clientTop + pt,
+        width: fe.clientWidth, height: fe.clientHeight,
+      });
+    }
+    const a = deepActive();
+    let active = null;
+    if (a && isFrameEl(a)) active = { frame: tagOf(a) };
+    else if (a && a !== document.body && a !== document.documentElement) {
+      active = { label: describe(a), ref: label(a), editable: isEditable(a), password: a.type === "password" };
+    }
+    return { tag: ownTag, url: location.href, title: document.title, children, active, focused: document.hasFocus() };
+  }
+
+  /**
+   * Whether a point in this frame's viewport lands on the child frame with
+   * this tag, or on something covering it (a modal over the iframe).
+   */
+  function frameCover({ tag, x, y }) {
+    const fe = frameByTag(tag);
+    if (!fe) return { ok: false, error: "The frame is no longer on the page. Take a new browser_snapshot." };
+    const hit = document.elementFromPoint(x, y);
+    if (!hit || hit === fe || composedContains(fe, hit) || hit.tagName === "PERISCOPE-OVERLAY") return { ok: true };
+    const cover = coverInfo(fe, hit);
+    return { ok: true, coveredBy: cover.label, cover };
+  }
+
+  /** Text and selector checks for browser_wait_for, in this frame only. */
+  function waitCheck({ text, textGone, selector }) {
+    const body = document.body?.innerText ?? "";
+    let sel = false;
+    if (selector) { try { const el = document.querySelector(selector); sel = !!el && isVisible(el); } catch {} }
+    return { text: !!text && body.includes(text), textGone: !!textGone && !body.includes(textGone), selector: sel };
+  }
+
+  /** Whether a selector matches here (the service worker asks frame by frame). */
+  function hasSelector({ selector }) {
+    try { return { ok: true, found: !!document.querySelector(selector) }; } catch (e) { return { ok: false, error: `Invalid selector: ${e.message}` }; }
   }
 
   // ── Visibility & roles ─────────────────────────────────────────────────────
@@ -103,7 +226,8 @@
   // ── Accessible name (pragmatic subset of accname) ──────────────────────────
 
   function clean(s, max = 120) {
-    const t = String(s ?? "").replace(/\s+/g, " ").trim();
+    // NUL is how frame markers are written (see frameMarker); page text never carries one.
+    const t = String(s ?? "").replace(/\u0000/g, "").replace(/\s+/g, " ").trim();
     return t.length > max ? `${t.slice(0, max - 1)}…` : t;
   }
 
@@ -175,18 +299,24 @@
     return out.join(" ");
   }
 
-  function childrenOf(el) {
+  // frames: { tag: "f3" | "blocked" } for the child frames the service worker
+  // reads on their own; their content is not walked from here. A same-origin
+  // frame it does not know (no agent could run there) is walked inline.
+  function childrenOf(el, frames = null) {
     const kids = [];
     if (el.shadowRoot) kids.push(...el.shadowRoot.children);
     if (el.tagName === "SLOT") kids.push(...el.assignedElements({ flatten: true }));
     kids.push(...el.children);
-    if (el.tagName === "IFRAME") {
+    if (isFrameEl(el) && !(frames && frames[tagOf(el)])) {
       try { if (el.contentDocument?.body) kids.push(el.contentDocument.body); } catch {}
     }
     return kids;
   }
 
-  function snapshot({ filter = "all", maxChars = 20000 } = {}) {
+  /** Where a child frame's own output goes; the service worker puts it there. */
+  const frameMarker = (name, indent = "") => `\u0000${name}\u0000${indent}`;
+
+  function snapshot({ filter = "all", maxChars = 20000, frames = null, embedded = false } = {}) {
     const interactiveOnly = filter === "interactive";
     const lines = [];
     let chars = 0;
@@ -204,15 +334,24 @@
       if (el.tagName !== "BODY" && !isVisible(el) && el.tagName !== "OPTION") return;
 
       const role = roleOf(el);
+      const indent = interactiveOnly ? "" : "  ".repeat(depth);
+      const known = isFrameEl(el) && frames ? frames[tagOf(el)] : null;
+      if (known) {
+        // Read in its own frame; the service worker puts it here.
+        const head = `${indent}- iframe${nameOf(el, "iframe") ? ` "${nameOf(el, "iframe")}"` : ""}`;
+        if (known === "blocked") { push(`${head} (the user blocked Periscope on this frame's site)`); return; }
+        push(`${head} [frame=${known}]`);
+        if (!truncated) lines.push(frameMarker(known, interactiveOnly ? "" : "  ".repeat(depth + 1)));
+        return;
+      }
       let interactive = isInteractive(el, role);
       if (!interactive && looksClickable(el, parentClickable) && el.children.length <= 3) interactive = true;
       const name = nameOf(el, role);
-      const indent = interactiveOnly ? "" : "  ".repeat(depth);
 
       let printed = false;
       if (interactive) {
         const shownRole = role || "clickable";
-        push(`${indent}- ${shownRole}${name ? ` "${name}"` : ""} ${attrsFor(el, shownRole)} [ref=${refFor(el)}]`.replace(/\s+\[/g, " [").replace(/ {2,}/g, " "));
+        push(indent + `- ${shownRole}${name ? ` "${name}"` : ""} ${attrsFor(el, shownRole)} [ref=${label(el)}]`.replace(/\s+\[/g, " [").replace(/ {2,}/g, " "));
         printed = true;
         if (el.tagName === "SELECT") {
           [...el.options].slice(0, 25).forEach((o) => push(`${indent}  - option "${clean(o.textContent, 60)}"${o.selected ? " [selected]" : ""}${o.value !== o.textContent ? ` value="${clean(o.value, 40)}"` : ""}`));
@@ -238,10 +377,17 @@
       }
 
       const nextDepth = printed ? depth + 1 : depth;
-      for (const child of childrenOf(el)) walk(child, nextDepth, parentClickable || interactive);
+      for (const child of childrenOf(el, frames)) walk(child, nextDepth, parentClickable || interactive);
     };
 
     const doc = document;
+    const scrub = globalThis.PeriscopeSecurity?.redactString ?? ((t) => t);
+    if (embedded) {
+      // A child frame: only its outline, which goes under its <iframe> line.
+      if (doc.body) walk(doc.body, 0, false);
+      if (truncated) lines.push(`… this frame's outline was truncated at ${maxChars} characters.`);
+      return scrub(lines.join("\n"));
+    }
     const header = [
       `Page: ${clean(doc.title, 150) || "(untitled)"}`,
       `URL: ${location.href}`,
@@ -251,7 +397,7 @@
     if (dialog && isVisible(dialog)) header.push("A dialog is open; interact with it first.");
     if (doc.body) walk(doc.body, 0, false);
     if (truncated) lines.push(`… outline truncated at ${maxChars} characters. Use filter:"interactive" or browser_find to narrow it.`);
-    return `${header.join("\n")}\n\n${lines.join("\n")}`;
+    return scrub(`${header.join("\n")}\n\n${lines.join("\n")}`);
   }
 
   // ── Find ───────────────────────────────────────────────────────────────────
@@ -260,7 +406,9 @@
     return /^[#.[]|^[a-z][a-z0-9-]*[#.[:]|\s>\s|\[[^\]]+\]/i.test(q);
   }
 
-  function find({ query, limit = 20 }) {
+  // Matches come back as { line, x, y }: x and y are the centre in this
+  // frame's viewport; the service worker shifts them for a child frame.
+  function find({ query, limit = 20, frames = null }) {
     const q = String(query ?? "").trim();
     if (!q) return { matches: [], total: 0 };
     let candidates = [];
@@ -273,7 +421,7 @@
       const all = [];
       const walk = (el) => {
         if (SKIP_TAGS.has(el.tagName)) return;
-        for (const c of childrenOf(el)) walk(c);
+        for (const c of childrenOf(el, frames)) walk(c);
         all.push(el);
       };
       if (document.body) walk(document.body);
@@ -305,16 +453,21 @@
       if (bySelector && !isVisible(el)) continue;
       const role = roleOf(el) || (isInteractive(el, null) ? "clickable" : el.tagName.toLowerCase());
       const r = el.getBoundingClientRect();
-      matches.push(`- ${role}${nameOf(el, role) ? ` "${nameOf(el, role)}"` : ""} ${attrsFor(el, role)} [ref=${refFor(el)}] at (${Math.round(r.left + r.width / 2)}, ${Math.round(r.top + r.height / 2)})`.replace(/ {2,}/g, " "));
+      const off = frameOffset(el);
+      const scrub = globalThis.PeriscopeSecurity?.redactString ?? ((t) => t);
+      matches.push({
+        line: scrub(`- ${role}${nameOf(el, role) ? ` "${nameOf(el, role)}"` : ""} ${attrsFor(el, role)} [ref=${label(el)}]`.replace(/ {2,}/g, " ").trimEnd()),
+        x: Math.round(off.x + r.left + r.width / 2), y: Math.round(off.y + r.top + r.height / 2),
+      });
     }
     return { matches, total: candidates.length };
   }
 
   // ── Readable text ──────────────────────────────────────────────────────────
 
-  function getText({ maxChars = 30000 } = {}) {
+  function getText({ maxChars = 30000, frames = null, embedded = false } = {}) {
     const out = [];
-    const block = (s) => { const t = s.trim(); if (t) out.push(t); };
+    const block = (s) => { const t = s.replace(/\u0000/g, "").trim(); if (t) out.push(t); };
     const inline = (el) => {
       let s = "";
       for (const n of el.childNodes) {
@@ -335,6 +488,9 @@
       if (SKIP_TAGS.has(el.tagName) || el.getAttribute("aria-hidden") === "true") return;
       if (el.tagName !== "BODY" && !isVisible(el)) return;
       const tag = el.tagName;
+      const known = isFrameEl(el) && frames ? frames[tagOf(el)] : null;
+      if (known === "blocked") { block("[A frame from a site the user blocked Periscope on]"); return; }
+      if (known) { out.push(frameMarker(known)); return; }
       if (/^H[1-6]$/.test(tag)) { block(`${"#".repeat(+tag[1])} ${clean(el.innerText, 300)}`); return; }
       if (tag === "PRE") { block("```\n" + el.innerText.trim() + "\n```"); return; }
       if (tag === "UL" || tag === "OL") {
@@ -357,12 +513,12 @@
       }
       if (tag === "IMG") { const alt = el.getAttribute("alt"); if (alt?.trim()) block(`![${clean(alt)}]`); return; }
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON") return;
-      const hasBlockChild = [...childrenOf(el)].some((c) => BLOCK.has(c.tagName) || /^H[1-6]$/.test(c.tagName) || ["UL", "OL", "TABLE", "PRE"].includes(c.tagName) || c.shadowRoot);
+      const hasBlockChild = [...childrenOf(el, frames)].some((c) => BLOCK.has(c.tagName) || /^H[1-6]$/.test(c.tagName) || ["UL", "OL", "TABLE", "PRE"].includes(c.tagName) || c.shadowRoot || isFrameEl(c) || c.tagName === "BODY");
       if (!hasBlockChild) { block(clean(inline(el), 4000)); return; }
-      for (const c of childrenOf(el)) walk(c);
+      for (const c of childrenOf(el, frames)) walk(c);
     };
     if (document.body) walk(document.body);
-    let text = `# ${clean(document.title, 200)}\nURL: ${location.href}\n\n${out.join("\n\n")}`;
+    let text = embedded ? out.join("\n\n") : `# ${clean(document.title, 200)}\nURL: ${location.href}\n\n${out.join("\n\n")}`;
     const scrub = globalThis.PeriscopeSecurity?.redactString;
     if (scrub) text = scrub(text);
     if (text.length > maxChars) text = `${text.slice(0, maxChars)}\n\n… truncated at ${maxChars} characters.`;
@@ -445,7 +601,7 @@
       if (!composedContains(layer, clickable)) continue;
       if (!best || score > best.score) best = { score, el: clickable };
     }
-    return best ? { label: describe(best.el), ref: refFor(best.el) } : null;
+    return best ? { label: describe(best.el), ref: label(best.el) } : null;
   }
 
   function coverInfo(el, hit) {
@@ -462,8 +618,8 @@
     const role = roleOf(layer) || (isLayer(layer) ? "overlay" : layer.tagName.toLowerCase());
     const name = clean(layer.getAttribute?.("aria-label") || text, 60);
     return {
-      label: `${role}${name ? ` "${name}"` : ""} [ref=${refFor(layer)}]`,
-      ref: refFor(layer),
+      label: `${role}${name ? ` "${name}"` : ""} [ref=${label(layer)}]`,
+      ref: label(layer),
       close: closeControl(layer),
       consent,
     };
@@ -490,7 +646,7 @@
       rect: { x: Math.round(off.x + r.left), y: Math.round(off.y + r.top), width: Math.round(r.width), height: Math.round(r.height) },
       label: describe(el), tag: el.tagName, type: el.type ?? null, editable,
       disabled: !!el.disabled || el.getAttribute("aria-disabled") === "true",
-      coveredBy, cover, ref: refFor(el),
+      coveredBy, cover, ref: label(el),
     };
   }
 
@@ -531,7 +687,10 @@
     const t = target({ ref, selector });
     if (!t.ok) return t;
     const el = resolve({ ref, selector }).el;
-    el.focus({ preventScroll: true });
+    // After a click on a custom widget, focus may already be on a field inside
+    // it; focusing the wrapper again would take it away.
+    const inside = (a) => !!a && a !== el && composedContains(el, a);
+    if (!inside(deepActive())) el.focus({ preventScroll: true });
     if (clear) {
       if ("select" in el && typeof el.select === "function" && el.tagName !== "SELECT") el.select();
       else if (el.isContentEditable) {
@@ -541,7 +700,11 @@
     } else if (typeof el.setSelectionRange === "function") {
       try { const n = el.value.length; el.setSelectionRange(n, n); } catch {}
     }
-    return t;
+    // Inside a frame, focus() alone may not move the page's focus there (Chrome
+    // keeps focus out of a frame the user has not interacted with); the service
+    // worker then clicks the field first.
+    const a = deepActive();
+    return { ...t, focused: a === el || inside(a) };
   }
 
   function readValue({ ref, selector }) {
@@ -566,24 +729,6 @@
     if (el.tagName === "SELECT") return { kind: "select" };
     if (el.type === "checkbox" || el.type === "radio" || ["checkbox", "radio", "switch"].includes(el.getAttribute("role"))) return { kind: "check" };
     return { kind: "text" };
-  }
-
-  function waitFor({ text, textGone, selector, timeoutMs = 10000 }) {
-    const check = () => {
-      const body = document.body?.innerText ?? "";
-      if (text && !body.includes(text)) return false;
-      if (textGone && body.includes(textGone)) return false;
-      if (selector) { try { const el = document.querySelector(selector); if (!el || !isVisible(el)) return false; } catch { return false; } }
-      return true;
-    };
-    return new Promise((resolveP) => {
-      if (check()) return resolveP({ ok: true, waitedMs: 0 });
-      const started = Date.now();
-      const obs = new MutationObserver(() => { if (check()) finish(true); });
-      const timer = setInterval(() => { if (check()) finish(true); else if (Date.now() - started > timeoutMs) finish(false); }, 250);
-      function finish(ok) { obs.disconnect(); clearInterval(timer); resolveP({ ok, waitedMs: Date.now() - started }); }
-      obs.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true });
-    });
   }
 
   // ── Secret hand-over ───────────────────────────────────────────────────────
@@ -681,7 +826,7 @@
     const off = frameOffset(shown);
     return {
       ok: true, label: el === input ? describe(input) : `${describe(el)} (file input ${describe(input)})`,
-      inputRef: refFor(input), path: cssPath(input), accept: input.accept || "", multiple: input.multiple,
+      inputRef: label(input), path: cssPath(input), accept: input.accept || "", multiple: input.multiple,
       rect: { x: Math.round(off.x + r.left), y: Math.round(off.y + r.top), width: Math.round(r.width), height: Math.round(r.height) },
     };
   }
@@ -710,12 +855,12 @@
       const body = (document.body?.innerText ?? "").toLowerCase();
       if (text && body.includes(text.toLowerCase())) {
         const hit = find({ query: text, limit: 1 }).matches[0];
-        out.text = hit ? hit.replace(/^- /, "").replace(/ at \(\d+, \d+\)$/, "") : true;
+        out.text = hit ? hit.line.replace(/^- /, "") : true;
       }
       if (textGone && !body.includes(textGone.toLowerCase())) out.textGone = true;
     }
     const visible = (sel) => { try { return [...document.querySelectorAll(sel)].find(isVisible) ?? null; } catch { return null; } };
-    if (selector) { const el = visible(selector); if (el) out.selector = `${describe(el)} [ref=${refFor(el)}]`; }
+    if (selector) { const el = visible(selector); if (el) out.selector = `${describe(el)} [ref=${label(el)}]`; }
     if (selectorGone && !visible(selectorGone)) {
       let valid = true; try { document.querySelector(selectorGone); } catch { valid = false; }
       if (valid) out.selectorGone = true;
@@ -766,7 +911,7 @@
     const add = (kind, el, detail) => {
       if (findings.length >= limit) return;
       const r = el?.getBoundingClientRect?.();
-      findings.push({ kind, element: el ? `${describe(el)} [ref=${refFor(el)}]` : "", detail, at: r ? `(${Math.round(r.left)}, ${Math.round(r.top)}) ${Math.round(r.width)}x${Math.round(r.height)}` : "" });
+      findings.push({ kind, element: el ? `${describe(el)} [ref=${label(el)}]` : "", detail, at: r ? `(${Math.round(r.left)}, ${Math.round(r.top)}) ${Math.round(r.width)}x${Math.round(r.height)}` : "" });
     };
     const all = [];
     const walk = (el) => { if (SKIP_TAGS.has(el.tagName)) return; all.push(el); for (const c of childrenOf(el)) walk(c); };
@@ -1112,7 +1257,8 @@
 
   globalThis.__periscope = {
     version: 1,
-    snapshot, find, getText, target, selectOption, prepareType, readValue, setChecked, fieldKind, waitFor, pageInfo, readiness, watchCheck, secretTarget, readSecret, fileTarget, setFile,
+    setFrame, frameInfo, frameCover, waitCheck, hasSelector,
+    snapshot, find, getText, target, selectOption, prepareType, readValue, setChecked, fieldKind, pageInfo, readiness, watchCheck, secretTarget, readSecret, fileTarget, setFile,
     domClick, domType, domScroll, domSubmit, audit, nextFrame,
     overlay,
   };

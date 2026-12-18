@@ -19,6 +19,7 @@ import { spawnSync } from "node:child_process";
 import {
   REPO, EXT_ID, TEST_PIPE, sleep, startServer, launchChrome, stopChrome, loadExtension, attachPage, mcpClient, textOf, findOverlayButton,
 } from "./lib.mjs";
+import { frameChecks } from "./frames.mjs";
 
 const args = new Set(process.argv.slice(2));
 const OUT = path.join(REPO, "tests", "e2e", "out");
@@ -281,8 +282,9 @@ try {
     await swEval("periscope.tools.saveSettings({ uploadFolders: [] })");
   }
 
-  console.log("\nNavigation and reading");
-  console.log("\nNavigation and reading");
+  console.log("\nFrames and focus typing");
+  await frameChecks({ mcp, check, expect, base: BASE, textOf, swEval, sleep });
+
   console.log("\nNavigation and reading");
   await check("browser_navigate loads the playground", async () => {
     const r = await mcp.callTool({ name: "browser_navigate", arguments: { url: `${BASE}/playground/` } });
