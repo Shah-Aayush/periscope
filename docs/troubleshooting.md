@@ -49,7 +49,9 @@ The chat CLI sometimes read the Act instructions as a request to use browser too
 
 - Periscope refuses to click when something else would receive the click, and says what (for example `dialog "Cookie settings"`). Close it first.
 - After a navigation, refs from an older snapshot are invalid. Take a new `browser_snapshot`.
-- Inside cross-origin iframes the outline cannot see elements; use coordinates or open the frame's URL in its own tab.
+- Inside a frame, refs start with the frame's name (`f2:e12`). A frame that reloads gets a new name, so its old refs stop working; take a new `browser_snapshot`.
+- A frame that shows `(this frame could not be read)` did not answer in time, or Chrome does not let extensions into it (another extension's page, say). Use coordinates there, or open the frame's URL in its own tab.
+- Typing without a ref goes to whatever has keyboard focus. If it says nothing has focus, click the place first (by x and y for a terminal), then type.
 
 ## Tools are slow or fail while Chrome is minimized
 

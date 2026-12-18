@@ -14,6 +14,7 @@ extension/            load this folder unpacked in Chrome (no build step)
   brand.json          display names and defaults (assistant, agent, chat CLI order, MCP clients)
   background.js       service worker entry; wiring only
   bg/tools.js         every browser tool (shared by MCP and the panel)
+  bg/frames.js        frame tree: frame refs (f2:e12), placing frames, merging reads
   bg/cdp.js           chrome.debugger input and screenshots
   bg/capture.js       console + webRequest recording per tab
   bg/native.js        connection to the native host

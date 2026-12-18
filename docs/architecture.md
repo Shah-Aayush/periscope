@@ -13,7 +13,7 @@ Periscope has four parts. Only the extension does real work; the others move mes
                                                               |  bg/capture.js console + network
                                                               |  bg/native.js  helper connection
                                                               v
-                                                   content-agent.js in each page
+                                                   content-agent.js in each page and frame
                                                    (refs, snapshot, cursor overlay)
 ```
 
@@ -61,10 +61,19 @@ Tools that reach the local machine (`browser_send_secret`, `browser_upload_file`
 
 Runs in the extension's isolated world, so page scripts cannot see or tamper with it. It exposes `globalThis.__periscope`, which the service worker calls with `chrome.scripting.executeScript`. Tabs opened before the extension was installed get it injected on first use.
 
-- **Refs.** Every element in a snapshot gets a ref (`e12`). The same element keeps the same ref for the life of the document and a ref never points at a different element (a `WeakRef` map plus a reverse `WeakMap`). Refs die when the page navigates.
-- **Snapshot.** A walk over the DOM, open shadow roots and same-origin iframes that computes role, accessible name, value and state, similar to an accessibility tree. `filter: "interactive"` gives a flat list of controls only.
+- **Refs.** Every element in a snapshot gets a ref (`e12`). The same element keeps the same ref for the life of the document and a ref never points at a different element (a `WeakRef` map plus a reverse `WeakMap`). Refs die when the page navigates. Inside a frame a ref carries the frame's name (`f3:e12`).
+- **Snapshot.** A walk over the DOM and open shadow roots that computes role, accessible name, value and state, similar to an accessibility tree. `filter: "interactive"` gives a flat list of controls only. Each frame reads itself (see Frames); a same-origin frame that has no runtime of its own is walked from its parent.
 - **Targeting.** A ref or selector is scrolled into view and turned into a viewport point, and the point is hit-tested. If something else would receive the click (a cookie banner, a modal) the tool fails with a clear message instead of clicking the wrong thing.
 - **Overlay.** The cursor, the activity glow, the Stop banner, highlights and the hand-off card live in one closed shadow root with `pointer-events: none`, so they never intercept a click. All animations are opacity and transform only; animating box-shadow repainted the whole viewport every frame and slowed pages down badly on machines without a GPU.
+
+### Frames (`bg/frames.js`)
+
+The runtime runs in every frame, cross-origin ones included (the content scripts use `all_frames`, and frames loaded before the extension get it injected on first use). Chrome does not tell a content script which frame id an `<iframe>` element holds, so frames learn their place with a tag: each frame's runtime gives every `<iframe>` in its document a random tag and posts it into that frame with `postMessage`; the child's runtime keeps it if the message came from its parent, and stops it from reaching the page's own handlers. One `executeScript` call over all frames (`frameInfo`) then returns each frame's tag, its child frames' tags and boxes, and what has focus. From that the service worker knows which frame is inside which, and where each sits in the top page's viewport.
+
+- **Names.** The service worker names each frame document `f1`, `f2`... per tab, and passes the name with every call, so refs from that frame read `f2:e12`. A ref is sent to its document (`executeScript` with `documentIds`), so a ref taken before a frame reloaded fails with a clear message instead of reaching the new document. Names live in `chrome.storage.session` and survive a service worker restart.
+- **Reads.** Snapshot, page text and find run in every visible frame at once; each frame's output marks where a child frame goes, and the service worker puts the child's output there. Wait and watch conditions are checked in every frame. Frames from a blocked site are not read; their place says so. Every frame scrubs its own output with `security.js`, and the merged result is scrubbed again.
+- **Actions.** A ref or selector is resolved in its frame; the point it returns is shifted by the frame's offset into the top page's viewport, where CDP input is sent (Chrome routes it into the frame, even one in another process). Each parent frame checks that nothing of its own covers the frame at that point. A selector is looked up in the top page, then in each frame, unless the call names a frame. A field in a frame the user has not used yet may not take focus from a script, so typing clicks it first in that case.
+- **Focus typing.** `browser_type` without a ref follows each frame's focused `<iframe>` down to the focused element, says which it is, and sends the text with CDP `Input.insertText`; a line break is sent as Enter. This is how web terminals such as xterm.js, which take keys through a hidden textarea, are typed into.
 
 ### Input and screenshots (`bg/cdp.js`)
 

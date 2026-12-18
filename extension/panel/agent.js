@@ -41,9 +41,10 @@ or, when only the user can answer something:
 or, to keep a fact for later (no tool runs; you get the next turn straight away):
   {"thought": "...", "remember": "<fact>"}
 
-Actions Periscope can perform (use refs like "e12" from the latest PAGE OUTLINE):
+Actions Periscope can perform (use refs like "e12", or "f2:e12" inside a frame, from the latest PAGE OUTLINE):
 - browser_click {"ref"}                       click a button, link, checkbox, tab...
 - browser_type {"ref","text","submit"?}        replace the text in a field; submit=true presses Enter
+- browser_type {"text","submit"?}               no ref: type into whatever has focus (a terminal you clicked into)
 - browser_fill_form {"fields":[{"ref","value"}]}  several fields at once; value true/false for checkboxes
 - browser_select_option {"ref","values":[...]} pick from a <select>
 - browser_press_key {"key"}                    e.g. "Enter", "Escape", "Tab", "Control+A"
@@ -110,7 +111,7 @@ export function partialThought(text) {
 export function refLabels(outline) {
   const map = new Map();
   for (const line of String(outline ?? "").split("\n")) {
-    const ref = /\[ref=(e\d+)\]/.exec(line)?.[1];
+    const ref = /\[ref=((?:f\d+:)?e\d+)\]/.exec(line)?.[1];
     if (!ref) continue;
     const m = /^\s*-\s*([A-Za-z]+)(?:\s+"((?:[^"\\]|\\.)*)")?/.exec(line);
     if (!m) continue;

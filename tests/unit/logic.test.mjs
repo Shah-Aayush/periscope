@@ -476,8 +476,11 @@ test("steps name the element they act on, from the page outline", async () => {
     '  - button "Create ticket" [ref=e12]',
     '  - link "A very long link name that goes on and on past forty characters" [ref=e13]',
     "  - checkbox [ref=e14]",
+    '  - iframe "Console" [frame=f2] http://example.test/',
+    '    - button "Import key pair" [ref=f2:e3]',
   ].join("\n");
   const names = mod.refLabels(outline);
+  assert.equal(names.get("f2:e3"), 'button "Import key pair"', "refs inside a frame are named too");
   assert.equal(names.get("e1"), 'textbox "Your name"');
   assert.equal(names.get("e12"), 'button "Create ticket"');
   assert.equal(names.get("e13"), 'link "A very long link name that goes on and o…"');

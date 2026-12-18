@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Frames test page</title>
+<style>
+  body { font: 15px/1.4 system-ui, sans-serif; margin: 24px; }
+  iframe { border: 2px solid #8d8d8d; display: block; margin: 12px 0; }
+  .spacer { height: 700px; background: linear-gradient(#f4f4f4, #e0e0e0); display: grid; place-items: center; color: #6f6f6f; }
+  #veil { position: fixed; inset: 0; background: rgba(0, 0, 0, .35); display: none; }
+  #veil .box { position: absolute; top: 30%; left: 30%; background: #fff; padding: 16px; }
+</style>
+</head>
+<body>
+<h1>Frames</h1>
+<p>A page with a same-origin frame, a frame from another site, and a terminal in a frame from another site, like a cloud console.</p>
+<label>Top note <input id="top-note" placeholder="Top note"></label>
+<button id="show-veil" type="button">Cover the page</button>
+
+<iframe id="same" title="Same-origin settings" src="same.html" width="520" height="170"></iframe>
+<div class="spacer">(scroll down)</div>
+<iframe id="cross" title="Key pairs console" width="560" height="260"></iframe>
+<iframe id="term" title="Terminal" width="640" height="240"></iframe>
+<iframe id="hidden" title="Hidden frame" src="same.html?hidden=1" style="display:none"></iframe>
+
+<div id="veil" role="dialog" aria-label="Busy veil"><div class="box">Please wait <button id="close-veil" type="button">Close</button></div></div>
+<script>
+  // The other site: the same server, reached as "localhost" instead of
+  // 127.0.0.1 (a different site, so Chrome runs it in its own process),
+  // on the port after this one.
+  const other = `http://localhost:${Number(location.port) + 1}/frames/`;
+  document.getElementById("cross").src = `${other}cross.html`;
+  document.getElementById("term").src = `${other}terminal.html`;
+  document.getElementById("show-veil").addEventListener("click", () => { document.getElementById("veil").style.display = "block"; });
+  document.getElementById("close-veil").addEventListener("click", () => { document.getElementById("veil").style.display = "none"; });
+</script>
+</body>
+</html>

@@ -138,18 +138,18 @@ The panel follows your system's light or dark theme and uses the Carbon Design S
 
 ## Tools
 
-MCP clients see these as the `periscope` server. Element refs like `e12` come from `browser_snapshot` or `browser_find` and stay valid until the page navigates.
+MCP clients see these as the `periscope` server. Element refs like `e12` come from `browser_snapshot` or `browser_find` and stay valid until the page navigates. Frames are part of the page: their content shows up in place, cross-origin frames included, and refs inside a frame start with its name, such as `f2:e12`.
 
 | Tool | What it does |
 |---|---|
 | `browser_status` | Is the browser connected, which tab the agent is working in, is it paused |
 | `browser_tabs` | List, open, switch to or close tabs |
 | `browser_navigate` | Open a URL and wait until the page has settled (single-page apps included); also `back`, `forward`, `reload` |
-| `browser_snapshot` | Outline of the page (roles, names, values, states) with refs for every control |
-| `browser_get_text` | The page as readable Markdown, secrets redacted |
-| `browser_find` | Find elements by visible text, label, placeholder or CSS selector |
+| `browser_snapshot` | Outline of the page (roles, names, values, states) with refs for every control, frames included |
+| `browser_get_text` | The page as readable Markdown, frames included, secrets redacted |
+| `browser_find` | Find elements by visible text, label, placeholder or CSS selector, in the page and its frames |
 | `browser_click` | Real mouse click by ref, selector or coordinates; right and double click, modifiers; can close a popup that covers the target first |
-| `browser_type` | Type into a field, optionally press Enter |
+| `browser_type` | Type into a field, optionally press Enter; without a ref, type into whatever has focus (a web terminal, say) |
 | `browser_fill_form` | Fill text fields, selects, checkboxes and radios in one call |
 | `browser_select_option` | Pick options in a `<select>` |
 | `browser_press_key` | Keys and shortcuts: `Enter`, `Escape`, `Control+A`, `Meta+K` |
