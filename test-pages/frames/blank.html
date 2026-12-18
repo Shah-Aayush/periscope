@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Blank frames test page</title>
+<style>
+  body { font: 15px/1.4 system-ui, sans-serif; margin: 24px; }
+  iframe { border: 2px solid #8d8d8d; display: block; margin: 12px 0; width: 620px; height: 190px; }
+</style>
+</head>
+<body>
+<h1>Blank frames</h1>
+<p>Like a cloud console: the app renders into iframes that have no URL of their own (src is empty or missing). The page fills them by script.</p>
+<!-- src="" and filled by DOM calls after load, as a React app mounts into it. -->
+<!-- Inside display: contents wrappers, as micro-frontend hosts often are: they have no box of their own. -->
+<div class="app-host" style="display: contents"><div class="app-slot" style="display: contents">
+<iframe id="compute-react-frame" src="" title="Instances"></iframe>
+</div></div>
+<!-- No src at all, written with document.write. -->
+<iframe id="written-frame" title="Security groups"></iframe>
+<div id="late"></div>
+<!-- A blob: URL built by the page, another way apps fill a frame without a URL of their own. -->
+<iframe id="blob-frame" title="Volumes"></iframe>
+<!-- src="", written with document.open/write a while after the page loads, after the page has been read once. -->
+<iframe id="elb-frame" src="" title="Load balancers"></iframe>
+<!-- A frame whose page failed to load (Chrome shows chrome-error:// there, which extensions cannot touch), as consoles often have for a blocked widget. -->
+<iframe id="broken" title="Broken widget" src="http://127.0.0.1:9/" style="width:200px;height:40px"></iframe>
+<script>
+  // 1. src="": mount an app into the frame's body, with listeners from this page's script.
+  function mountInstances() {
+    const f = document.getElementById("compute-react-frame");
+    const d = f.contentDocument;
+    d.head.innerHTML = "<style>body{font:14px system-ui,sans-serif;margin:10px}</style>";
+    d.body.innerHTML = `<h2>Instances (1)</h2>
+      <label>Find instance <input id="find-instance" placeholder="Find instance by attribute or tag"></label>
+      <button id="launch" type="button">Launch instances</button>
+      <p id="launch-result">No launch yet.</p>`;
+    d.getElementById("launch").addEventListener("click", () => {
+      d.getElementById("launch-result").textContent = `Launch wizard opened for ${d.getElementById("find-instance").value || "nothing"}`;
+    });
+    // A blank frame inside the blank frame, filled the same way.
+    const inner = d.createElement("iframe");
+    inner.title = "Instance details";
+    inner.style.cssText = "width:400px;height:60px;border:1px solid #999";
+    d.body.append(inner);
+    inner.contentDocument.body.innerHTML = "<p>Instance i-0abc123 is running</p>";
+  }
+  const f1 = document.getElementById("compute-react-frame");
+  if (f1.contentDocument?.readyState === "complete") mountInstances(); else f1.addEventListener("load", mountInstances, { once: true });
+
+  // 2. No src: document.write.
+  const w = document.getElementById("written-frame").contentDocument;
+  w.open();
+  w.write(`<!doctype html><body style="font:14px system-ui,sans-serif;margin:10px"><h2>Security groups</h2>
+    <label>Group name <input id="sg-name"></label> <button id="create-sg" type="button">Create security group</button>
+    <p id="sg-result">No group created.</p></body>`);
+  w.close();
+  w.getElementById("create-sg").addEventListener("click", () => { w.getElementById("sg-result").textContent = `Created ${w.getElementById("sg-name").value}`; });
+
+  // 4. Written late: the frame has been seen (and tagged) as an empty about:blank first.
+  setTimeout(() => {
+    const d = document.getElementById("elb-frame").contentDocument;
+    d.open();
+    d.write(`<!doctype html><html><head><title>elb</title></head><body style="font:14px system-ui,sans-serif;margin:10px"><div id="root"></div>
+      <script>document.getElementById("root").innerHTML = '<h2>Load balancers</h2><button id="elb-create" type="button">Create load balancer</button><p id="elb-result">None.</p>';
+      document.getElementById("elb-create").onclick = () => { document.getElementById("elb-result").textContent = "Load balancer wizard"; };<\/script></body></html>`);
+    d.close();
+  }, 2500);
+
+  // 5. A blob: URL.
+  document.getElementById("blob-frame").src = URL.createObjectURL(new Blob([`<!doctype html><body style="font:14px system-ui,sans-serif;margin:10px"><h2>Volumes</h2>
+    <label>Volume size <input id="vol-size"></label> <button id="vol-create" type="button" onclick="document.getElementById('vol-result').textContent = 'Volume of ' + document.getElementById('vol-size').value + ' GiB'">Create volume</button>
+    <p id="vol-result">No volume.</p></body>`], { type: "text/html" }));
+
+  // 3. Created later by script, with no src, then filled.
+  setTimeout(() => {
+    const f = document.createElement("iframe");
+    f.id = "late-frame"; f.title = "Key pairs";
+    document.getElementById("late").append(f);
+    const d = f.contentDocument;
+    d.body.innerHTML = `<h2 style="font:600 16px system-ui">Key pairs</h2><label>Key pair name <input id="kp-name"></label> <button id="kp-create" type="button">Create key pair</button><p id="kp-result">None yet.</p>`;
+    d.getElementById("kp-create").addEventListener("click", () => { d.getElementById("kp-result").textContent = `Created key pair ${d.getElementById("kp-name").value}`; });
+  }, 400);
+</script>
+</body>
+</html>

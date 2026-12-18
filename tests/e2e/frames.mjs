@@ -151,4 +151,42 @@ export async function frameChecks({ mcp, check, expect, base, textOf, swEval, sl
       await swEval(`periscope.tools.saveSettings({ blockedSites: ${JSON.stringify(before ?? [])} })`);
     }
   });
+  await check("frames a page fills by script (src empty or missing, document.write, blob:, late) are read and work", async () => {
+    await ok("browser_navigate", { url: `${base}/frames/blank.html` });
+    // One frame is written 2.5 s after load, after the page was already read once.
+    await ok("browser_snapshot", {});
+    await ok("browser_wait_for", { text: "Load balancers", timeoutMs: 6000 });
+    await ok("browser_wait_for", { text: "Key pairs", timeoutMs: 3000 });
+    const s = await ok("browser_snapshot", {});
+    // src="" inside display: contents wrappers, with a blank frame nested in it.
+    expect(/iframe "Instances" \[frame=f\d+\] about:blank/.test(s), s);
+    expect(s.includes("Instance i-0abc123 is running"), s);
+    for (const name of ['textbox "Find instance', 'textbox "Group name"', 'textbox "Key pair name"', 'textbox "Volume size"', 'button "Create load balancer"']) refIn(s, name);
+    const g = await ok("browser_get_text", {});
+    expect(g.includes("Instances (1)") && g.includes("Security groups") && g.includes("Volumes") && g.includes("Load balancers"), g.slice(0, 1500));
+
+    await ok("browser_type", { ref: refIn(s, 'textbox "Find instance'), text: "web-1" });
+    await ok("browser_click", { ref: refIn(s, 'button "Launch instances"') });
+    await ok("browser_wait_for", { text: "Launch wizard opened for web-1", timeoutMs: 3000 });
+    await ok("browser_type", { ref: refIn(s, 'textbox "Group name"'), text: "sg-web" });
+    await ok("browser_click", { ref: refIn(s, 'button "Create security group"') });
+    await ok("browser_wait_for", { text: "Created sg-web", timeoutMs: 3000 });
+    await ok("browser_type", { ref: refIn(s, 'textbox "Key pair name"'), text: "deploy" });
+    await ok("browser_click", { ref: refIn(s, 'button "Create key pair"') });
+    await ok("browser_wait_for", { text: "Created key pair deploy", timeoutMs: 3000 });
+    await ok("browser_type", { ref: refIn(s, 'textbox "Volume size"'), text: "20" });
+    await ok("browser_click", { ref: refIn(s, 'button "Create volume"') });
+    await ok("browser_wait_for", { text: "Volume of 20 GiB", timeoutMs: 3000 });
+    await ok("browser_click", { ref: refIn(s, 'button "Create load balancer"') });
+    await ok("browser_wait_for", { text: "Load balancer wizard", timeoutMs: 3000 });
+    // Coordinate clicks reach into a blank frame too.
+    await ok("browser_evaluate", { expression: "scrollTo(0, 0)" });
+    const f = await ok("browser_find", { query: "Find instance" });
+    const at = /at \((\d+), (\d+)\)/.exec(f);
+    expect(at, f);
+    await ok("browser_click", { x: Number(at[1]), y: Number(at[2]) });
+    await ok("browser_type", { text: "db-2" });
+    await ok("browser_click", { ref: refIn(s, 'button "Launch instances"') });
+    await ok("browser_wait_for", { text: "Launch wizard opened for web-1db-2", timeoutMs: 3000 });
+  });
 }
