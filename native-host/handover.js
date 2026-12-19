@@ -102,10 +102,21 @@ const MIME = {
  */
 function realRoot(root) {
   try {
-    const r = fs.realpathSync(expandHome(String(root)));
-    if (r === path.parse(r).root || r === fs.realpathSync(os.homedir())) return null;
+    const r = canonical(expandHome(String(root)));
+    if (r === path.parse(r).root || r === canonical(os.homedir())) return null;
     return fs.statSync(r).isDirectory() ? r : null;
   } catch { return null; }
+}
+
+/**
+ * The resolved path as the disk spells it. On a case-insensitive disk (the
+ * macOS default) a folder typed as ~/downloads is the same folder as
+ * ~/Downloads; the native realpath returns the disk's own spelling, so an
+ * allowed folder and a file inside it always compare equal. The JavaScript
+ * realpath keeps the typed case, which made such a file look outside.
+ */
+function canonical(p) {
+  return fs.realpathSync.native(p);
 }
 
 /** Where real (a resolved path) sits inside one of roots, or null. */
@@ -115,6 +126,16 @@ function containing(real, roots) {
     if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) return { root, rel };
   }
   return null;
+}
+
+/** Whether a path, or a folder on its way, is a symbolic link. */
+function isLink(p) {
+  let cur = path.resolve(p);
+  while (cur !== path.dirname(cur)) {
+    try { if (fs.lstatSync(cur).isSymbolicLink()) return true; } catch { /* missing parts are not links */ }
+    cur = path.dirname(cur);
+  }
+  return false;
 }
 
 /**
@@ -128,11 +149,11 @@ function checkFile({ path: wanted, roots }) {
   const expanded = expandHome(wanted.trim());
   if (!path.isAbsolute(expanded)) return { ok: false, reason: "Pass an absolute path (or one starting with ~/)." };
   let real;
-  try { real = fs.realpathSync(expanded); } catch { return { ok: false, reason: `There is no file at ${wanted}.` }; }
+  try { real = canonical(expanded); } catch { return { ok: false, reason: `There is no file at ${wanted}.` }; }
   // Checked on the resolved path, so a symlink inside an allowed folder that
   // points elsewhere is refused like any other outside path.
   const inside = containing(real, realRoots);
-  if (!inside) return { ok: false, reason: `${wanted} is not inside a folder the user allowed for uploads${real !== path.resolve(expanded) ? " (it is a link to somewhere else)" : ""}.` };
+  if (!inside) return { ok: false, reason: `${wanted} is not inside a folder the user allowed for uploads${isLink(expanded) ? " (it is a link to somewhere else)" : ""}.` };
   if (inside.rel.split(path.sep).some((part) => part.startsWith("."))) return { ok: false, reason: `${wanted} is a hidden file or inside a hidden folder, and those are never uploaded.` };
   let st;
   try { st = fs.statSync(real); } catch { return { ok: false, reason: `There is no file at ${wanted}.` }; }
