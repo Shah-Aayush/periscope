@@ -29,6 +29,7 @@ import net from "node:net";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
+import { stableNodePath, nodeSecurity, NODE_SECURITY } from "./node-runtime.mjs";
 
 const require = createRequire(import.meta.url);
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -46,10 +47,12 @@ const CONFIG = path.join(stateDir(), "config.json");
 const HOME = os.homedir();
 const IS_WIN = process.platform === "win32";
 const IS_MAC = process.platform === "darwin";
+// The Node.js the helper and the MCP server run with: a path that survives upgrades.
+const NODE = stableNodePath();
 
 const SERVER = {
   name: BRAND.mcpName ?? "periscope",
-  command: process.execPath,
+  command: NODE,
   args: [MCP_JS],
   script: MCP_JS,
   readOnlyTools: TOOLS.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name),
@@ -144,12 +147,22 @@ function optionValue(argv, name) {
   return eq ? eq.slice(name.length + 1) : undefined;
 }
 
+// Known security holes in the running Node.js: a warning, never a stop, since
+// Periscope still works; the helper and MCP server run on this Node.
+function nodeSecurityWarning() {
+  const s = nodeSecurity(process.version);
+  if (s.ok) return;
+  warn(s.reason === "end-of-life"
+    ? `Node.js ${process.version} no longer gets security fixes. Install a current release (${s.upgradeTo} or newer) and run setup again.`
+    : `Node.js ${process.version} has security fixes missing (fixed in ${s.upgradeTo}, as of ${NODE_SECURITY.checked}). Upgrade Node.js and run setup again.`);
+}
+
 // ── Install ──────────────────────────────────────────────────────────────────
 
 function writeWrapper() {
   fs.mkdirSync(stateDir(), { recursive: true });
   const w = wrapperPath();
-  const node = process.execPath;
+  const node = NODE;
   if (IS_WIN) {
     fs.writeFileSync(w, `@echo off\r\n"${node}" "${HOST_JS}" %*\r\n`);
   } else {
@@ -239,7 +252,8 @@ async function install(argv) {
   step("1. Checking prerequisites");
   const major = Number(process.versions.node.split(".")[0]);
   if (major < 18) { bad(`Node.js ${process.version} is too old; install Node 18 or newer.`); process.exit(1); }
-  ok(`Node.js ${process.version} (${process.execPath})`);
+  ok(`Node.js ${process.version} (${NODE})`);
+  nodeSecurityWarning();
   const found = browsers();
   if (!found.length) { bad("No Chrome, Edge, Brave or Chromium profile found. Install one and run setup again."); process.exit(1); }
 
@@ -283,7 +297,7 @@ async function install(argv) {
     }
     catch (err) { bad(`${cl.label}: ${err.message}`); }
   }
-  if (!clients.length) warn(`No MCP clients registered. Point your MCP client at: ${process.execPath} ${MCP_JS}`);
+  if (!clients.length) warn(`No MCP clients registered. Point your MCP client at: ${NODE} ${MCP_JS}`);
   cfg.clients = registered;
   writeJson(CONFIG, cfg);
 
@@ -352,7 +366,8 @@ async function doctor() {
   const cfg = readJson(CONFIG, {});
 
   step("Prerequisites");
-  ok(`Node.js ${process.version}`);
+  ok(`Node.js ${process.version} (${NODE})`);
+  nodeSecurityWarning();
   const chat = chatLib.resolveChat();
   if (chat?.path) {
     const r = await new Promise((res) => chatLib.checkChat(chat, res));
@@ -372,6 +387,8 @@ async function doctor() {
   step("Native helper registration");
   const wrapper = wrapperPath();
   fs.existsSync(wrapper) ? ok(`launcher ${wrapper}`) : fail(`launcher missing: ${wrapper} (run setup)`);
+  const launcherNode = fs.existsSync(wrapper) ? /"([^"]+)"/.exec(fs.readFileSync(wrapper, "utf8").replace(/^#.*$/gm, ""))?.[1] : null;
+  if (launcherNode && !fs.existsSync(launcherNode)) fail(`the launcher starts ${launcherNode}, which no longer exists (a Node.js upgrade removes the old version). Run setup again.`);
   for (const b of browsers()) {
     const file = path.join(manifestDir(b), `${HOST_NAME}.json`);
     const m = readJson(file, null);
