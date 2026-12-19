@@ -39,6 +39,27 @@ test("a file inside an allowed folder passes, with name, size, type and identity
   assert.equal(host.checkFile({ path: path.join(kyc, "scans", "address.png"), roots: [kyc] }).mime, "image/png");
 });
 
+// On a case-insensitive disk (the macOS default) an allowed folder typed in other
+// letters is the same folder: ~/downloads must allow files in ~/Downloads.
+function caseInsensitiveDisk(dir) {
+  const flipped = path.join(path.dirname(dir), path.basename(dir).toUpperCase());
+  return flipped !== dir && fs.existsSync(flipped);
+}
+
+test("an allowed folder typed in other capitals still matches on a case-insensitive disk", (t) => {
+  const { kyc } = layout();
+  if (!caseInsensitiveDisk(kyc)) return t.skip("this disk tells capitals apart");
+  const typed = path.join(path.dirname(kyc), "KYC");
+  const r = host.checkFile({ path: path.join(kyc, "passport.pdf"), roots: [typed] });
+  assert.equal(r.ok, true, r.reason);
+  assert.equal(r.realPath, path.join(kyc, "passport.pdf"));
+  // The file named in other capitals resolves to the same file too.
+  assert.equal(host.checkFile({ path: path.join(typed, "PASSPORT.pdf"), roots: [kyc] }).ok, true);
+  // Other capitals never widen the folder: a sibling stays outside.
+  const { outside } = layout();
+  assert.equal(host.checkFile({ path: path.join(outside, "id_rsa"), roots: [typed] }).ok, false);
+});
+
 test("paths outside the allowed folders are refused, also through ..", () => {
   const { kyc, outside } = layout();
   for (const p of [path.join(outside, "id_rsa"), path.join(kyc, "..", "private", "id_rsa"), "/etc/passwd"]) {

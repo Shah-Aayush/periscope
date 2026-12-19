@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.14.3
+
+- **Upload folders typed in other capitals.** On a Mac the disk ignores capitals, so an upload folder added as `~/downloads` is the same folder as `~/Downloads`. Periscope compared the folder as typed with the file's real path, so every file in it was refused as "not inside a folder the user allowed for uploads". Folders and files are now both read with the disk's own spelling, so they match. Files outside the allowed folders, hidden files and links that lead out are still refused as before.
+
 ## 5.14.2
 
 - **Tabs Chrome froze.** Chrome freezes a tab it has kept in the background for a while, and no script runs there until it is woken. Reading such a tab (snapshot, page text, find, typing by ref) used to wait out its time limit and then fail with "The page did not respond", while screenshots and scripts still worked. Periscope now wakes the page first and the read answers at once.
