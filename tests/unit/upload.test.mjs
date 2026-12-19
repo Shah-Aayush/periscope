@@ -176,3 +176,32 @@ test("accept attributes, folder shapes and sizes", () => {
   assert.equal(H.humanSize(1536), "1.5 KB");
   assert.equal(H.humanSize(3 * 1048576), "3.0 MB");
 });
+
+test("trusted upload sites: what the user may enter", () => {
+  assert.equal(H.uploadSite("example.com"), "example.com");
+  assert.equal(H.uploadSite("  https://Manage.Example.com/o/x?y=1 "), "manage.example.com");
+  assert.equal(H.uploadSite("example.com."), "example.com");
+  assert.equal(H.uploadSite("localhost"), "localhost");
+  // never a whole top-level domain, a wildcard or nothing
+  for (const bad of ["com", "*.example.com", "", "   ", "http://", "exa mple.com"]) assert.equal(H.uploadSite(bad), null, bad);
+});
+
+test("trusted upload sites: which pages skip the approval", () => {
+  const sites = ["example.com"];
+  assert.equal(H.uploadSkipsApproval("https://example.com/settings", sites), true);
+  assert.equal(H.uploadSkipsApproval("https://manage.example.com/o/a/settings", sites), true);
+  // look-alikes, other sites and plain http never skip
+  assert.equal(H.uploadSkipsApproval("https://notexample.com/", sites), false);
+  assert.equal(H.uploadSkipsApproval("https://example.com.evil.net/", sites), false);
+  assert.equal(H.uploadSkipsApproval("http://example.com/", sites), false);
+  assert.equal(H.uploadSkipsApproval("https://other.org/", sites), false);
+  assert.equal(H.uploadSkipsApproval("file:///Users/a/x.html", sites), false);
+  assert.equal(H.uploadSkipsApproval("not a url", sites), false);
+  // an empty or missing list means every upload asks
+  assert.equal(H.uploadSkipsApproval("https://example.com/", []), false);
+  assert.equal(H.uploadSkipsApproval("https://example.com/", undefined), false);
+  // local development over http
+  assert.equal(H.uploadSkipsApproval("http://localhost:3000/", ["localhost"]), true);
+  assert.equal(H.uploadSkipsApproval("http://127.0.0.1:8765/", ["127.0.0.1"]), true);
+  assert.equal(H.uploadSkipsApproval("http://10.0.0.5/", ["10.0.0.5"]), false);
+});

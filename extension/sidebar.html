@@ -229,6 +229,18 @@
         <p class="helper form-error" id="folder-error" role="alert" hidden></p>
       </section>
 
+      <section class="group" id="trusted-group">
+        <h3>Trusted upload sites</h3>
+        <p class="helper">On these sites, and their subdomains, a file from the folders above goes on the page without asking you each time. Only secure (https) pages count. With none here, every upload asks.</p>
+        <ul class="chips" id="trusted-list"></ul>
+        <div class="inline-form">
+          <label class="sr-only" for="trusted-input">Site</label>
+          <input id="trusted-input" type="text" placeholder="example.com" spellcheck="false">
+          <button type="button" class="btn-secondary sm" id="trusted-add">Add</button>
+        </div>
+        <p class="helper form-error" id="trusted-error" role="alert" hidden></p>
+      </section>
+
       <section class="group">
         <h3>Memory</h3>
         <p class="helper">Stored only in this browser. Sent to the chat CLI with your questions so it can use them.</p>

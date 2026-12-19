@@ -13,7 +13,7 @@ import { runAgent, ACTING } from "./agent.js";
 import { FOLLOW_UP_RULE, formatConversation, conversationSection } from "./conversation.js";
 import * as memory from "./memory.js";
 import * as history from "./history.js";
-import { parseCommandLine, validDestination, DEST_NAME_RE, validFolder, displayCommand } from "../bg/handover.js";
+import { parseCommandLine, validDestination, DEST_NAME_RE, validFolder, uploadSite, displayCommand } from "../bg/handover.js";
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -1349,6 +1349,7 @@ function renderSettings() {
   renderHistory();
   $("#dest-list").innerHTML = (s.secretDestinations ?? []).map((d) => `<li><span><strong>${esc(d.name)}</strong><br><code>${esc(displayCommand(d.argv))}</code></span><button type="button" data-undest="${esc(d.name)}" aria-label="Remove ${esc(d.name)}">${icon("close", 12)}</button></li>`).join("");
   $("#folder-list").innerHTML = (s.uploadFolders ?? []).map((f) => `<li><code>${esc(f)}</code><button type="button" data-unfolder="${esc(f)}" aria-label="Remove ${esc(f)}">${icon("close", 12)}</button></li>`).join("");
+  $("#trusted-list").innerHTML = (s.uploadTrustedSites ?? []).map((h) => `<li>${esc(h)}<button type="button" data-untrust="${esc(h)}" aria-label="Remove ${esc(h)}">${icon("close", 12)}</button></li>`).join("");
   $("#blocked-list").innerHTML = (s.blockedSites ?? []).map((h) => `<li>${esc(h)}<button type="button" data-unblock="${esc(h)}" aria-label="Unblock ${esc(h)}">${icon("close", 12)}</button></li>`).join("");
   const link = (url, text) => `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(text)}</a>`;
   const c = state.credit;
@@ -1437,6 +1438,18 @@ $("#folder-input").addEventListener("keydown", (e) => { if (e.key === "Enter") $
 $("#folder-list").addEventListener("click", (e) => {
   const b = e.target.closest("[data-unfolder]"); if (!b) return;
   saveSetting({ uploadFolders: (state.settings.uploadFolders ?? []).filter((f) => f !== b.dataset.unfolder) });
+});
+// Trusted upload sites, edited only here, by the user.
+$("#trusted-add").addEventListener("click", () => {
+  const h = uploadSite($("#trusted-input").value);
+  if (!h) return formError("#trusted-error", "Enter a site such as example.com. A whole ending such as com is not allowed.");
+  saveSetting({ uploadTrustedSites: [...new Set([...(state.settings.uploadTrustedSites ?? []), h])] });
+  $("#trusted-input").value = ""; formError("#trusted-error", "");
+});
+$("#trusted-input").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#trusted-add").click(); });
+$("#trusted-list").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-untrust]"); if (!b) return;
+  saveSetting({ uploadTrustedSites: (state.settings.uploadTrustedSites ?? []).filter((h) => h !== b.dataset.untrust) });
 });
 $("#reconnect").addEventListener("click", () => { state.chat.checked = false; send({ type: "reconnect" }); });
 $("#check-chat").addEventListener("click", () => { state.chat.checked = false; renderSettings(); send({ type: "check_chat" }); });

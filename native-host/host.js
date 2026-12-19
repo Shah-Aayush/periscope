@@ -44,7 +44,7 @@ const { bridgePath, stateDir, logPath } = require("../shared/bridge-path");
 const { resolveChat, runChatSession, warmChat, endChat, checkChat, describeChat, shellEnvReady, BRAND } = require("./chat");
 const handover = require("./handover");
 
-const HOST_VERSION = "5.14.3";
+const HOST_VERSION = "5.15.0";
 const PIPE_PATH = bridgePath();
 
 // ── Logging (Chrome discards stderr, so keep a small file for `doctor`) ──────
