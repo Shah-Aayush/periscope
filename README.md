@@ -55,7 +55,7 @@ Plenty of MCP servers can drive a browser. Periscope is built for working *with*
 
 ## Install (about 2 minutes)
 
-You need **Chrome** (or Edge, Brave, Chromium) and **Node.js 18+**. For the side panel chat you also need one supported AI CLI (see [Works with](#works-with)). Control from MCP clients works without one.
+You need **Chrome** (or Edge, Brave, Chromium) and **Node.js 18+**; use a release that still gets security fixes (setup and `--doctor` warn when yours does not). For the side panel chat you also need one supported AI CLI (see [Works with](#works-with)). Control from MCP clients works without one.
 
 1. **Download** `periscope-<version>.zip` from the [latest release](https://github.com/Shah-Aayush/periscope/releases/latest) and unzip it into a folder you will keep, for example `~/periscope`.
 2. **Run setup** in that folder:

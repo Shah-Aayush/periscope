@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.15.1
+
+- **Node.js upgrades no longer break Periscope.** Setup used to register the exact Node.js file it ran with. With Homebrew that file sits in a folder named after the version (`/opt/homebrew/Cellar/node/26.6.0/...`), which the next `brew upgrade` deletes, so the helper and the MCP server stopped starting after a Node.js update. Setup now registers the `node` on your PATH that is the same program (`/opt/homebrew/bin/node`), which follows upgrades. Run `node scripts/setup.mjs` once after updating so the helper and your MCP clients get the new path. `--doctor` now says when the launcher points at a Node.js that no longer exists.
+- **Warning for a Node.js with known security holes.** Setup and `--doctor` now warn when the Node.js that runs the helper and MCP server is missing a security release (as of 19 Dec 2026: 26.15.1, 24.24.0 or 22.24.0 and later on each line), or is on a line that no longer gets security fixes. It is a warning, not a stop.
+- Test tools updated to clear known vulnerabilities: the MCP SDK 1.30.1 to 1.32.3 and Playwright 1.49.1 to 1.66.1, plus their dependencies. These are used only by the tests and are not part of the release.
+
 ## 5.15.0
 
 - **Trusted upload sites.** A new list in Settings, under Trusted upload sites, names the sites where a file from your upload folders goes on the page without the approval window each time, for your own sites where you upload often. A site covers its subdomains, only secure (https) pages count, and when the file field is inside a frame the frame's site must be on the list too. The list is empty to start, so every upload still asks until you add a site, and only you can change it in Settings. The agent is told when no approval was asked, and the upload shows in Activity.
