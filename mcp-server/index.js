@@ -21,7 +21,7 @@ const { randomUUID } = require("crypto");
 const { bridgePath } = require("../shared/bridge-path");
 const { TOOLS, TOOL_TIMEOUTS } = require("./tools");
 
-const SERVER_VERSION = "5.14.3";
+const SERVER_VERSION = "5.15.0";
 const PIPE_PATH = bridgePath();
 const SUPPORTED_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 

@@ -16,7 +16,7 @@ import * as capture from "./capture.js";
 import { waitForReady, countPending, readinessNote } from "./ready.js";
 import { createWatcher, SLICE_DEFAULT_S, SLICE_MAX_S } from "./watch.js";
 import * as approvals from "./approvals.js";
-import { findDestination, secretNameError, buildArgv, isMasked, acceptAllows, humanSize, displayCommand } from "./handover.js";
+import { findDestination, secretNameError, buildArgv, isMasked, acceptAllows, humanSize, displayCommand, uploadSkipsApproval } from "./handover.js";
 import { parseRef, createFrameNames, placeFrames, markBlocked, frameMap, focusedElement, stitchOutline, stitchText, stripMarkers, clampLines } from "./frames.js";
 
 const Sec = globalThis.PeriscopeSecurity;
@@ -39,6 +39,7 @@ const DEFAULT_SETTINGS = {
   notify: true, // desktop notification when a task finishes or needs the user while they are elsewhere
   secretDestinations: [], // [{ name, argv }] local commands a page value may be handed to (browser_send_secret); none = off
   uploadFolders: [], // folders files may be uploaded from (browser_upload_file); none = off
+  uploadTrustedSites: [], // hostnames (and their subdomains) where an upload from uploadFolders skips the per-file approval; none = every upload asks
 };
 
 let workingTabId = null;
@@ -1494,8 +1495,14 @@ const tools = {
     await runInPage(tab.id, "overlay.highlight", { rect: target.rect, text: "Upload here", durationMs: 30000 }).catch(() => {});
     const origin = (() => { try { return new URL(tab.url).origin; } catch { return tab.url; } })();
     const fits = acceptAllows(target.accept, file.name, file.mime);
+    // Sites the user trusts in Settings take a file from an allowed folder
+    // without the approval card. The page and, when the field sits in a frame,
+    // the frame must both be trusted; a field that may not accept the file
+    // still asks.
+    const trusted = fits && uploadSkipsApproval(tab.url, settings.uploadTrustedSites)
+      && (!frameOrigin || uploadSkipsApproval(frameOrigin, settings.uploadTrustedSites));
     const { assistant } = await getBrand();
-    const answer = await approvals.ask({
+    const answer = trusted ? { approved: true } : await approvals.ask({
       eyebrow: `${assistant}: file upload`,
       title: `Upload ${file.name} to this page?`,
       rows: [
@@ -1527,7 +1534,8 @@ const tools = {
     const r = await runInPage(tab.id, "setFile", { ref: target.inputRef, path: target.path, name: read.name, mime: read.mime, lastModified: read.lastModified, b64: chunks.join("") }, { timeoutMs: 60000, frame: loc });
     if (!r?.ok) throw new ToolError(r?.error ?? "Could not put the file on the page.");
     const after = await afterAction(tab.id, tab.url);
-    return text(`Put ${read.name} (${humanSize(read.size)}) on ${target.label}. If the page has its own Upload or Submit button, it still needs a click.${after ? ` ${after}` : ""}`);
+    const how = trusted ? ` No approval was asked: ${hostOf(tab.url)} is a trusted upload site in Periscope settings.` : "";
+    return text(`Put ${read.name} (${humanSize(read.size)}) on ${target.label}.${how} If the page has its own Upload or Submit button, it still needs a click.${after ? ` ${after}` : ""}`);
   },
 
   async browser_handoff(args, settings) {

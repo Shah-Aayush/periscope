@@ -345,7 +345,7 @@ const TOOLS = [
   },
   {
     name: "browser_upload_file",
-    description: "Put a local file (a KYC document, say) on the page's file input, after the user approves it. The file must be inside a folder the user allowed in Periscope settings; off until they add one. Pass the ref of the file input or of its Choose file button.",
+    description: "Put a local file (a KYC document, say) on the page's file input, after the user approves it (on a site the user trusts for uploads in Periscope settings, without asking). The file must be inside a folder the user allowed in Periscope settings; off until they add one. Pass the ref of the file input or of its Choose file button.",
     inputSchema: {
       type: "object",
       properties: {

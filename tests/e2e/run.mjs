@@ -278,8 +278,29 @@ try {
       const r = await call;
       expect(r.isError && /denied/.test(textOf(r)) && (await pageText()).includes("No file chosen"), textOf(r));
     });
+    await swEval(`periscope.tools.saveSettings({ uploadTrustedSites: ["example.com"] })`);
+    await check("a site not on the trusted list still asks", async () => {
+      await mcp.callTool({ name: "browser_navigate", arguments: { url: `${BASE}/vendor-console/` } });
+      const call = mcp.callTool({ name: "browser_upload_file", arguments: { selector: "#doc", path: path.join(kyc, "passport.pdf") } });
+      await answerApproval("deny");
+      const r = await call;
+      expect(r.isError && /denied/.test(textOf(r)), textOf(r));
+    });
+    await swEval(`periscope.tools.saveSettings({ uploadTrustedSites: ["127.0.0.1"] })`);
+    await check("on a trusted upload site a file from an allowed folder goes on without the approval", async () => {
+      await mcp.callTool({ name: "browser_navigate", arguments: { url: `${BASE}/vendor-console/` } });
+      const choose = await findRef("Choose file", /button "Choose file".*\[ref=(e\d+)\]/);
+      const r = await mcp.callTool({ name: "browser_upload_file", arguments: { ref: choose, path: path.join(kyc, "passport.pdf") } });
+      expect(!r.isError && /No approval was asked: 127\.0\.0\.1 is a trusted upload site/.test(textOf(r)), textOf(r));
+      const page = await pageText();
+      expect(page.includes("Chosen: passport.pdf, 30 bytes"), page.slice(0, 600));
+    });
+    await check("a trusted site still refuses a file outside the allowed folders", async () => {
+      const r = await mcp.callTool({ name: "browser_upload_file", arguments: { selector: "#choose", path: path.join(outDir, "private.pdf") } });
+      expect(r.isError && /not inside a folder the user allowed/.test(textOf(r)), textOf(r));
+    });
   } finally {
-    await swEval("periscope.tools.saveSettings({ uploadFolders: [] })");
+    await swEval("periscope.tools.saveSettings({ uploadFolders: [], uploadTrustedSites: [] })");
   }
 
   console.log("\nFrames and focus typing");

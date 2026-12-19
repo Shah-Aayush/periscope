@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.15.0
+
+- **Trusted upload sites.** A new list in Settings, under Trusted upload sites, names the sites where a file from your upload folders goes on the page without the approval window each time, for your own sites where you upload often. A site covers its subdomains, only secure (https) pages count, and when the file field is inside a frame the frame's site must be on the list too. The list is empty to start, so every upload still asks until you add a site, and only you can change it in Settings. The agent is told when no approval was asked, and the upload shows in Activity.
+
 ## 5.14.3
 
 - **Upload folders typed in other capitals.** On a Mac the disk ignores capitals, so an upload folder added as `~/downloads` is the same folder as `~/Downloads`. Periscope compared the folder as typed with the file's real path, so every file in it was refused as "not inside a folder the user allowed for uploads". Folders and files are now both read with the disk's own spelling, so they match. Files outside the allowed folders, hidden files and links that lead out are still refused as before.

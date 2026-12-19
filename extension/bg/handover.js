@@ -93,6 +93,38 @@ export function validFolder(f) {
   return typeof f === "string" && f.length <= 1000 && (f === "~" || f.startsWith("~/") || f.startsWith("/") || /^[A-Za-z]:[\\/]/.test(f)) && !f.includes("\0");
 }
 
+/**
+ * A trusted upload site as the user typed it, as a bare lowercase hostname
+ * ("manage.example.com" from "https://manage.example.com/path"), or null when
+ * it is not one. A single word other than localhost (a whole top-level domain
+ * such as "com") is refused, so one entry can never trust every site.
+ */
+export function uploadSite(input) {
+  let h = String(input ?? "").trim().toLowerCase();
+  if (!h) return null;
+  try { h = new URL(/^[a-z][a-z0-9+.-]*:\/\//.test(h) ? h : `https://${h}`).hostname; } catch { return null; }
+  h = h.replace(/\.$/, "");
+  if (!h || h.length > 253 || h.includes("*")) return null;
+  if (h !== "localhost" && h !== "[::1]" && !h.includes(".")) return null;
+  return h;
+}
+
+/**
+ * Whether a page may receive an upload from an allowed folder without the
+ * per-file approval: an https page (or http on this computer: localhost,
+ * 127.0.0.1, [::1]) whose host is one of
+ * the user's trusted upload sites or a subdomain of one. Empty list: never.
+ */
+export function uploadSkipsApproval(url, sites) {
+  if (!Array.isArray(sites) || !sites.length) return false;
+  let u;
+  try { u = new URL(url); } catch { return false; }
+  const host = u.hostname.toLowerCase().replace(/\.$/, "");
+  const local = host === "localhost" || host === "127.0.0.1" || host === "[::1]";
+  if (!(u.protocol === "https:" || (u.protocol === "http:" && local))) return false;
+  return sites.some((s) => typeof s === "string" && s && (host === s || host.endsWith(`.${s}`)));
+}
+
 export function humanSize(n) {
   if (n < 1024) return `${n} bytes`;
   if (n < 1048576) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;

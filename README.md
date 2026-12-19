@@ -168,7 +168,7 @@ MCP clients see these as the `periscope` server. Element refs like `e12` come fr
 | `browser_highlight` | Point at an element to show the user where something is |
 | `browser_watch` | Wait, for minutes, until the URL changes, text or an element appears or goes away, a tab opens, or the user clicks Done on a card; in short calls the agent repeats with a watch id |
 | `browser_send_secret` | Send a value from the page (an API token, a password field) to a local command you set up, after you approve; the agent never sees it. Off until you add a destination |
-| `browser_upload_file` | Put a file from a folder you allowed on the page's file input, after you approve it. Off until you add a folder |
+| `browser_upload_file` | Put a file from a folder you allowed on the page's file input, after you approve it (sites you trust in Settings skip the approval). Off until you add a folder |
 | `browser_handoff` | Ask the user to do something (sign in, MFA) and wait for them. Can be turned off in Settings |
 
 ---
