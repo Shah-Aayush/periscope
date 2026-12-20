@@ -12,6 +12,13 @@ node scripts/setup.mjs --doctor
    ```json
    "periscope": { "command": "/path/to/node", "args": ["/path/to/periscope/mcp-server/index.js"] }
    ```
+   Codex CLI uses TOML in `~/.codex/config.toml` instead. Setup adds it with `codex mcp add`; by hand it looks like this. Keep `tool_timeout_sec`: Codex stops a tool call after 60 seconds by default, and a hand-over to you can wait up to 10 minutes.
+   ```toml
+   [mcp_servers.periscope]
+   command = "/path/to/node"
+   args = ["/path/to/periscope/mcp-server/index.js"]
+   tool_timeout_sec = 620.0
+   ```
 2. If you moved the repo or changed Node versions, run `node scripts/setup.mjs` again; it rewrites the paths. Setup registers the `node` on your PATH (such as `/opt/homebrew/bin/node`) rather than a versioned folder, so a Node upgrade no longer breaks the helper; installs set up before 5.15.1 need setup run once more. `--doctor` says when the launcher points at a Node that no longer exists.
 3. Restart MCP servers in your client.
 4. The doctor's "MCP server answers" line runs the server by itself. If that passes but the client still shows disconnected, it is starting a different command; compare with the config above.

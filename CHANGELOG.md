@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Codex CLI as an MCP client.** Setup now finds OpenAI's Codex CLI and adds the `periscope` server to it with `codex mcp add`, next to the other MCP clients. Use `--clients codex` to pick it alone. Codex stops a tool call after 60 seconds unless told otherwise, which would cut off a hand-over or a file upload that waits for you, so setup also puts `tool_timeout_sec = 620.0` in the `periscope` table of `~/.codex/config.toml` (or `$CODEX_HOME`). It changes only that table, and a value you set yourself is kept. Running setup again leaves a correct entry alone. `--doctor` checks the entry and `--uninstall` removes it. Codex was already supported as a chat CLI for the side panel; this is the MCP side.
+
 ## 5.15.1
 
 - **Node.js upgrades no longer break Periscope.** Setup used to register the exact Node.js file it ran with. With Homebrew that file sits in a folder named after the version (`/opt/homebrew/Cellar/node/26.6.0/...`), which the next `brew upgrade` deletes, so the helper and the MCP server stopped starting after a Node.js update. Setup now registers the `node` on your PATH that is the same program (`/opt/homebrew/bin/node`), which follows upgrades. Run `node scripts/setup.mjs` once after updating so the helper and your MCP clients get the new path. `--doctor` now says when the launcher points at a Node.js that no longer exists.
