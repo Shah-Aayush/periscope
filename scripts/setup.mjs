@@ -37,7 +37,7 @@ const { bridgePath, stateDir, logPath } = require(path.join(REPO, "shared", "bri
 const chatLib = require(path.join(REPO, "native-host", "chat.js"));
 const { extensionId: EXT_ID } = JSON.parse(fs.readFileSync(path.join(REPO, "shared", "extension-id.json"), "utf8"));
 const BRAND = JSON.parse(fs.readFileSync(path.join(REPO, "extension", "brand.json"), "utf8"));
-const { TOOLS } = require(path.join(REPO, "mcp-server", "tools.js"));
+const { TOOLS, TOOL_TIMEOUTS } = require(path.join(REPO, "mcp-server", "tools.js"));
 
 const HOST_NAME = "dev.periscope.host";
 const HOST_JS = path.join(REPO, "native-host", "host.js");
@@ -58,6 +58,9 @@ const SERVER = {
   readOnlyTools: TOOLS.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name),
   allTools: TOOLS.map((t) => t.name),
   approveAll: process.argv.includes("--approve-all-tools"), // clients may run every tool without asking
+  // The longest a tool can take (a hand-over waits for the user), plus slack,
+  // for clients whose own per-call limit is shorter and can be configured.
+  toolTimeoutSec: Math.ceil(Math.max(90000, ...Object.values(TOOL_TIMEOUTS)) / 1000) + 10,
 };
 
 // ── Output ───────────────────────────────────────────────────────────────────

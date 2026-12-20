@@ -4,7 +4,7 @@
 
 **[Download the latest release](https://github.com/Shah-Aayush/periscope/releases/latest)** · [Install in 2 minutes](#install-about-2-minutes) · [Feature tour](docs/features.md) · [What's new](CHANGELOG.md)
 
-Periscope connects your AI tools to the browser you already use, with your tabs and your logins. It has two halves. An MCP server lets any MCP client (Claude Code, Cursor, VS Code, Claude Desktop, Windsurf, Gemini CLI, IBM Bob IDE and others) open pages, click, type, read the console and check network calls in your real browser. A side panel in Chrome lets you chat about any page and have it act for you, answered by whichever AI CLI you already have installed.
+Periscope connects your AI tools to the browser you already use, with your tabs and your logins. It has two halves. An MCP server lets any MCP client (Claude Code, Cursor, VS Code, Claude Desktop, Windsurf, Gemini CLI, Codex CLI, IBM Bob IDE and others) open pages, click, type, read the console and check network calls in your real browser. A side panel in Chrome lets you chat about any page and have it act for you, answered by whichever AI CLI you already have installed.
 
 ![Periscope filling in a form while the side panel shows each step](docs/images/hero.png)
 
@@ -95,6 +95,7 @@ Prefer git? `git clone https://github.com/Shah-Aayush/periscope.git` instead of 
 | Claude Desktop | `claude-desktop` | Adds `periscope` to the desktop app's config |
 | Windsurf | `windsurf` | Adds `periscope` to Windsurf's MCP config |
 | Gemini CLI | `gemini-cli` | Adds `periscope` to Gemini CLI's settings |
+| Codex CLI | `codex` | Registers `periscope` with `codex mcp add` and gives its tools a 10 minute time limit |
 | IBM Bob IDE | `bob-ide` | Adds `periscope` to Bob IDE's MCP settings |
 
 Any other MCP client works too. The server is plain stdio: `node /path/to/periscope/mcp-server/index.js`.
