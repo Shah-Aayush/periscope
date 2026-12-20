@@ -241,9 +241,7 @@ The end-to-end suites use a throwaway Chrome profile and a mock chat CLI, so the
 
 ## Credits
 
-Periscope grew out of **BobBar by Kunal Singh**, the original prototype: a Bob side panel for Chrome. Thank you, Kunal, for the idea and the first version.
-
-Thanks also to the projects we learned from: [Playwright MCP](https://github.com/microsoft/playwright-mcp) for the ref-based page snapshot idea, and [Browser MCP](https://github.com/browsermcp/mcp) and [mcp-chrome](https://github.com/hangwin/mcp-chrome) for showing how an MCP server and an extension can share a real browser. Built with the [Carbon Design System](https://carbondesignsystem.com), [Carbon icons](https://github.com/carbon-design-system/carbon) (Apache-2.0) and [IBM Plex](https://github.com/IBM/plex) (SIL OFL).
+Thanks to the projects we learned from: [Playwright MCP](https://github.com/microsoft/playwright-mcp) for the ref-based page snapshot idea, and [Browser MCP](https://github.com/browsermcp/mcp) and [mcp-chrome](https://github.com/hangwin/mcp-chrome) for showing how an MCP server and an extension can share a real browser. Built with the [Carbon Design System](https://carbondesignsystem.com), [Carbon icons](https://github.com/carbon-design-system/carbon) (Apache-2.0) and [IBM Plex](https://github.com/IBM/plex) (SIL OFL).
 
 ---
 

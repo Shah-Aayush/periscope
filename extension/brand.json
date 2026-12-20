@@ -22,9 +22,5 @@
     "gemini-cli",
     "bob-ide"
   ],
-  "credit": {
-    "text": "Grew out of BobBar by Kunal Singh",
-    "url": ""
-  },
   "repo": "https://github.com/Shah-Aayush/periscope"
 }
