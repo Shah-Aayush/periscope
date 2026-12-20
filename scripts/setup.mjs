@@ -293,6 +293,10 @@ async function install(argv) {
   try { clients = await selectClients(optionValue(argv, "--clients")); } catch (err) { bad(err.message); process.exit(1); }
   const registered = [];
   for (const cl of clients) {
+    // Asked for by name but not on this machine: say so instead of a confusing tool error.
+    let found = false;
+    try { found = cl.detect(); } catch {}
+    if (!found) { warn(`${cl.label}: not installed, nothing to register. Install it, then run setup again.`); continue; }
     try {
       cl.register(SERVER); registered.push(cl.id); ok(`${cl.label}: ${cl.where}`);
       const a = cl.approvals?.(SERVER);
