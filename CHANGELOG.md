@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `--clients <id>` for a client that is not installed now says so, instead of failing with the client's own error.
 - **Bob IDE no longer cuts off a sign-in hand-off.** Its per-call limit was 600 s, shorter than `browser_handoff`'s 610 s wait. Setup now sets it to cover the slowest tool, and raises the old 600 s default on the next run; a value you chose yourself is kept.
 - **The side panel opens in Act.** Say what you want done and Periscope does it. Switch to Ask for questions about the page; the suggestion tiles still pick their own mode.
 - **Codex CLI as an MCP client.** Setup now finds OpenAI's Codex CLI and adds the `periscope` server to it with `codex mcp add`, next to the other MCP clients. Use `--clients codex` to pick it alone. Codex stops a tool call after 60 seconds unless told otherwise, which would cut off a hand-over or a file upload that waits for you, so setup also puts `tool_timeout_sec = 620.0` in the `periscope` table of `~/.codex/config.toml` (or `$CODEX_HOME`). It changes only that table, and a value you set yourself is kept. Running setup again leaves a correct entry alone. `--doctor` checks the entry and `--uninstall` removes it. Codex was already supported as a chat CLI for the side panel; this is the MCP side.
