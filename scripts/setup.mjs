@@ -290,7 +290,8 @@ async function install(argv) {
 
   step("4. Connecting MCP clients");
   let clients = [];
-  try { clients = await selectClients(optionValue(argv, "--clients")); } catch (err) { bad(err.message); process.exit(1); }
+  const requestedClients = optionValue(argv, "--clients");
+  try { clients = await selectClients(requestedClients); } catch (err) { bad(err.message); process.exit(1); }
   const registered = [];
   for (const cl of clients) {
     // Asked for by name but not on this machine: say so instead of a confusing tool error.
@@ -305,7 +306,10 @@ async function install(argv) {
     catch (err) { bad(`${cl.label}: ${err.message}`); }
   }
   if (!clients.length) warn(`No MCP clients registered. Point your MCP client at: ${NODE} ${MCP_JS}`);
-  cfg.clients = registered;
+  // A named list (--clients codex) adds to what earlier runs registered; the default run,
+  // "all" and "none" describe the full set, so they replace it.
+  const adds = requestedClients && !["all", "none"].includes(requestedClients);
+  cfg.clients = adds ? [...new Set([...(Array.isArray(cfg.clients) ? cfg.clients : []), ...registered])] : registered;
   writeJson(CONFIG, cfg);
 
   // A helper that Chrome started earlier keeps running the old code and the

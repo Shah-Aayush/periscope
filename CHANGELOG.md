@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `--clients <id>` now adds to the clients setup already registered, so `--doctor` and `--uninstall` still cover the others.
 - `--clients <id>` for a client that is not installed now says so, instead of failing with the client's own error.
 - **Bob IDE no longer cuts off a sign-in hand-off.** Its per-call limit was 600 s, shorter than `browser_handoff`'s 610 s wait. Setup now sets it to cover the slowest tool, and raises the old 600 s default on the next run; a value you chose yourself is kept.
 - **The side panel opens in Act.** Say what you want done and Periscope does it. Switch to Ask for questions about the page; the suggestion tiles still pick their own mode.
