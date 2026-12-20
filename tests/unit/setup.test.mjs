@@ -36,6 +36,16 @@ test("an empty config file counts as a new one", async () => {
   assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")).mcpServers.periscope.args, ["/p/i.js"]);
 });
 
+test("Bob IDE: timeout covers the slowest tool, and the old 600 s default is raised", async () => {
+  const bob = (await import(pathToFileURL(path.join(REPO, "scripts", "clients", "bob-ide.mjs")))).default;
+  const server = { command: "node", args: ["/p/i.js"], readOnlyTools: [], toolTimeoutSec: 620 };
+  const fresh = bob.entry(server, {});
+  assert.equal(fresh.timeout, server.toolTimeoutSec);
+  assert.ok(fresh.timeout > 610);
+  assert.equal(bob.entry(server, { timeout: 600 }).timeout, server.toolTimeoutSec);
+  assert.equal(bob.entry(server, { timeout: 900 }).timeout, 900);
+});
+
 test("Bob IDE: re-running setup keeps the user's own alwaysAllow and timeout", async () => {
   const bob = (await import(pathToFileURL(path.join(REPO, "scripts", "clients", "bob-ide.mjs")))).default;
   const server = { command: "node", args: ["/p/i.js"], readOnlyTools: ["browser_status", "browser_snapshot"] };
