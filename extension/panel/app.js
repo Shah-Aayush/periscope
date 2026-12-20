@@ -33,7 +33,7 @@ const state = {
   tab: null, // current active tab in this window
   windowId: null,
   view: "chat",
-  mode: "ask",
+  mode: "act",
   // key (see baseKey) -> { key, tabId (tab threads) or windowId (window threads), messages: [{ role, text, steps? }],
   //            taskId (its agent task, see ownerKey), agentTab (the tab its Act run works in),
   //            el, busy: AbortController?, kind: "ask"|"act"?, confirm: resolver?,

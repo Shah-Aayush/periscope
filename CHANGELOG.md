@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The side panel opens in Act.** Say what you want done and Periscope does it. Switch to Ask for questions about the page; the suggestion tiles still pick their own mode.
+
 ## 5.15.1
 
 - **Node.js upgrades no longer break Periscope.** Setup used to register the exact Node.js file it ran with. With Homebrew that file sits in a folder named after the version (`/opt/homebrew/Cellar/node/26.6.0/...`), which the next `brew upgrade` deletes, so the helper and the MCP server stopped starting after a Node.js update. Setup now registers the `node` on your PATH that is the same program (`/opt/homebrew/bin/node`), which follows upgrades. Run `node scripts/setup.mjs` once after updating so the helper and your MCP clients get the new path. `--doctor` now says when the launcher points at a Node.js that no longer exists.
