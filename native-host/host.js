@@ -20,8 +20,18 @@
  *   client -> host   { id, type: "call", name, args }
  *   client -> host   { id, type: "status" }
  *   client -> host   { id, type: "restart" }       exit; Chrome starts a fresh host (setup uses this)
- *   host -> client   { id, result }                 result = MCP CallToolResult
+ *   client -> host   { id, type: "browsers" }      the connected Chrome profiles
+ *   host -> client   { id, result, browser }        result = MCP CallToolResult; browser: which profile answered
+ *   host -> client   { id, error, browsers }        the profile named in the call is not connected
  *   host -> client   { type: "extension", info }    sent on connect and on change
+ *
+ * Chrome starts one host per profile. The first one owns the socket (the hub);
+ * the others connect to it as peers and it passes them the calls meant for
+ * their profile ("call" may carry browser: an id or name).
+ *   peer -> hub      { type: "hello", role: "browser", clientId, info }   then { type: "browser_info", info } on change
+ *   hub  -> peer     { type: "hub" }                                      accepted
+ *   hub  -> peer     { id, type: "call", name, args, client, project }    answered with { id, result }
+ *   hub  -> peer     { type: "client_gone", client, project } | { type: "restart" }
  *
  *   host -> ext      { type: "BRIDGE_CALL", id, name, args }
  *   ext  -> host     { type: "BRIDGE_RESULT", id, result }
@@ -31,6 +41,7 @@
  *   ext  -> host     { id, type: "secret_deliver", argv, value }   approved by the user; reply { ok, chars } or { ok: false, reason }
  *   ext  -> host     { id, type: "file_check", path, roots }       reply { ok, name, size, mime, id, ... } or { ok: false, reason }
  *   ext  -> host     { id, type: "file_read", path, roots, fileId } approved; "file_chunk" { id, data } messages, then the reply
+ *   ext  -> host     { type: "make_default" }                agents use this profile unless they pick another
  *   host -> ext      { id, type: "reply", result }
  *
  * The secret and file messages come only from the extension (Chrome native
@@ -40,11 +51,12 @@
 
 const fs = require("fs");
 const net = require("net");
+const path = require("path");
 const { bridgePath, stateDir, logPath } = require("../shared/bridge-path");
 const { resolveChat, runChatSession, warmChat, endChat, checkChat, describeChat, shellEnvReady, BRAND } = require("./chat");
 const handover = require("./handover");
 
-const HOST_VERSION = "5.15.1";
+const HOST_VERSION = "5.16.0";
 const PIPE_PATH = bridgePath();
 
 // ── Logging (Chrome discards stderr, so keep a small file for `doctor`) ──────
@@ -161,6 +173,9 @@ function handleFileRead({ id, path: p, roots, fileId }) {
 
 let extensionInfo = { version: null, browser: null };
 const clients = new Map(); // clientId -> socket
+const peers = new Map(); // socket -> info of another profile's host (when this host is the hub)
+const relayed = new Map(); // call id -> { socket, clientReqId, timer, peer } calls passed to a peer
+let hub = null; // socket to the hub (when this host is a peer)
 const pendingCalls = new Map(); // hostCallId -> { socket, clientReqId, timer }
 let nextCallId = 1;
 let server = null;
@@ -175,24 +190,138 @@ function broadcastExtensionInfo() {
   for (const s of clients.values()) socketSend(s, { type: "extension", info: extensionInfo });
 }
 
-function handleClientMessage(socket, msg, client = {}) {
+// ── Chrome profiles ──────────────────────────────────────────────────────────
+
+const DEFAULT_FILE = path.join(stateDir(), "default-browser");
+
+/** The profile agents use unless they pick another: the user's choice in Settings, else the first one seen. */
+function savedDefault() {
+  try { return fs.readFileSync(DEFAULT_FILE, "utf8").trim(); } catch { return ""; }
+}
+function saveDefault(id) {
+  try { fs.writeFileSync(DEFAULT_FILE, `${id}\n`, { mode: 0o600 }); } catch (err) { log("could not save the default profile:", err.message); }
+}
+
+function browserList() {
+  const all = [extensionInfo, ...peers.values()].filter((i) => i.id);
+  const fallback = all.some((i) => i.id === savedDefault()) ? savedDefault() : extensionInfo.id;
+  return all.map((i) => ({ id: i.id, name: i.profileName || "", version: i.version, default: i.id === fallback }));
+}
+
+/** Where a call goes: null for this host's own browser, a peer socket, or undefined when that profile is not connected. */
+function routeTo(wanted) {
+  const list = browserList();
+  const key = String(wanted ?? "").trim().toLowerCase();
+  let hit;
+  if (!key) hit = list.find((b) => b.default);
+  else {
+    hit = list.find((b) => b.id.toLowerCase() === key);
+    const named = hit ? [] : list.filter((b) => b.name.toLowerCase() === key);
+    if (named.length === 1) hit = named[0];
+  }
+  if (!hit) return key ? undefined : null; // an extension from before profiles had ids: just use it
+  if (hit.id === extensionInfo.id) return null;
+  return [...peers].find(([, i]) => i.id === hit.id)?.[0];
+}
+
+function relay(peer, socket, msg, client) {
+  const callId = `r${nextCallId++}`;
+  const timeoutMs = callTimeout(msg);
+  const timer = setTimeout(() => {
+    if (!relayed.delete(callId)) return;
+    socketSend(socket, { id: msg.id, result: errorResult(`Browser did not answer "${msg.name}" within ${Math.round(timeoutMs / 1000)}s.`) });
+  }, timeoutMs + 1000);
+  relayed.set(callId, { socket, clientReqId: msg.id, timer, peer });
+  socketSend(peer, { id: callId, type: "call", name: msg.name, args: msg.args ?? {}, timeoutMs, client: client.id, project: client.project ?? "" });
+}
+
+/** A message from another profile's host, when this one is the hub. */
+function handlePeerMessage(peer, msg) {
+  if (msg.type === "browser_info") { peers.set(peer, cleanInfo(msg.info)); return; }
+  if (msg.type === "default_changed") { defaultChanged(peer); return; }
+  const r = relayed.get(msg.id);
+  if (!r || r.peer !== peer) return;
+  clearTimeout(r.timer);
+  relayed.delete(msg.id);
+  socketSend(r.socket, { id: r.clientReqId, result: msg.result ?? errorResult("Empty result from browser"), browser: peers.get(peer)?.id });
+}
+
+function peerGone(peer) {
+  const info = peers.get(peer);
+  peers.delete(peer);
+  log("profile disconnected:", info?.id);
+  for (const [id, r] of relayed) {
+    if (r.peer !== peer) continue;
+    clearTimeout(r.timer);
+    relayed.delete(id);
+    socketSend(r.socket, { id: r.clientReqId, result: errorResult("That Chrome profile closed while this call was running.") });
+  }
+}
+
+/** Another profile became the default: every open Settings page shows it. */
+function defaultChanged(from) {
+  sendHostInfo();
+  if (hub && from !== hub) socketSend(hub, { type: "default_changed" });
+  for (const p of peers.keys()) if (p !== from) socketSend(p, { type: "default_changed" });
+}
+
+const cleanInfo = (i) => ({ id: String(i?.id ?? "").slice(0, 40), profileName: String(i?.profileName ?? "").slice(0, 40), version: i?.version ?? null });
+
+/** This host is a peer: another profile's host owns the bridge. Stay connected to it until it goes. */
+function joinHub(socket) {
+  hub = socket;
+  let buf = "";
+  let accepted = false;
+  socket.setEncoding("utf8");
+  socketSend(socket, { type: "hello", role: "browser", clientId: `browser-${process.pid}`, info: extensionInfo });
+  socket.on("data", (chunk) => {
+    buf += chunk;
+    const lines = buf.split("\n");
+    buf = lines.pop() ?? "";
+    for (const line of lines) {
+      let msg;
+      try { msg = JSON.parse(line); } catch { continue; }
+      if (msg.type === "hub") { accepted = true; log("joined the bridge of another profile"); continue; }
+      if (!accepted) continue; // a helper from before several profiles could connect: only wait for it to go
+      if (msg.type === "default_changed") defaultChanged(socket);
+      else if (msg.type === "client_gone") sendToExtension({ type: "BRIDGE_CLIENT_GONE", client: msg.client, project: msg.project });
+      else if (msg.type === "restart") { log("restart requested"); setTimeout(shutdown, 200); }
+      else if (msg.type === "call") handleClientMessage(socket, { ...msg, browser: undefined }, { id: msg.client, project: msg.project }, true);
+    }
+  });
+}
+
+const callTimeout = (msg) => Math.min(Math.max(Number(msg.timeoutMs) || 120000, 1000), 600000);
+
+function handleClientMessage(socket, msg, client = {}, fromHub = false) {
+  if (msg.type === "browsers") {
+    const browsers = browserList();
+    socketSend(socket, { id: msg.id, result: { browsers, defaultMissing: !!savedDefault() && !browsers.some((b) => b.id === savedDefault()) } });
+    return;
+  }
   if (msg.type === "status") {
     socketSend(socket, {
       id: msg.id,
-      result: { connected: true, hostVersion: HOST_VERSION, hostPid: process.pid, pipe: PIPE_PATH, clients: clients.size, extension: extensionInfo },
+      result: { connected: true, hostVersion: HOST_VERSION, hostPid: process.pid, pipe: PIPE_PATH, clients: clients.size, extension: extensionInfo, browsers: browserList() },
     });
     return;
   }
   if (msg.type === "restart") {
     // After setup, so Chrome runs the new code with a freshly read shell profile.
     log("restart requested");
+    for (const p of peers.keys()) socketSend(p, { type: "restart" });
     socketSend(socket, { id: msg.id, result: { restarting: true, hostPid: process.pid } });
     setTimeout(shutdown, 200);
     return;
   }
   if (msg.type === "call") {
+    if (!fromHub) {
+      const peer = routeTo(msg.browser);
+      if (peer === undefined) { socketSend(socket, { id: msg.id, error: "browser_not_connected", browsers: browserList() }); return; }
+      if (peer) { relay(peer, socket, msg, client); return; }
+    }
     const callId = nextCallId++;
-    const timeoutMs = Math.min(Math.max(Number(msg.timeoutMs) || 120000, 1000), 600000);
+    const timeoutMs = callTimeout(msg);
     const timer = setTimeout(() => {
       if (!pendingCalls.has(callId)) return;
       pendingCalls.delete(callId);
@@ -212,6 +341,7 @@ function errorResult(text) {
 function onClientConnection(socket) {
   let clientId = null;
   let project = "";
+  let isPeer = false;
   let buf = "";
   socket.setEncoding("utf8");
   socket.on("error", () => socket.destroy());
@@ -229,42 +359,55 @@ function onClientConnection(socket) {
         if (msg.type !== "hello") { socket.destroy(); return; }
         clearTimeout(helloTimer);
         clientId = String(msg.clientId || `client-${Date.now()}`);
+        if (msg.role === "browser") {
+          isPeer = true;
+          peers.set(socket, cleanInfo(msg.info));
+          log("profile connected:", clientId, peers.get(socket).id);
+          socketSend(socket, { type: "hub" });
+          continue;
+        }
         project = typeof msg.project === "string" ? msg.project.slice(0, 40) : "";
         clients.set(clientId, socket);
         log("client connected:", clientId);
         socketSend(socket, { type: "extension", info: extensionInfo });
         continue;
       }
-      handleClientMessage(socket, msg, { id: clientId, project });
+      if (isPeer) handlePeerMessage(socket, msg);
+      else handleClientMessage(socket, msg, { id: clientId, project });
     }
   });
 
   socket.on("close", () => {
     clearTimeout(helloTimer);
+    if (isPeer) { peerGone(socket); return; }
     if (clientId && clients.get(clientId) === socket) {
       clients.delete(clientId);
+      for (const p of peers.keys()) socketSend(p, { type: "client_gone", client: clientId, project });
       sendToExtension({ type: "BRIDGE_CLIENT_GONE", client: clientId, project });
     }
     for (const [callId, p] of pendingCalls) {
       if (p.socket === socket) { clearTimeout(p.timer); pendingCalls.delete(callId); }
+    }
+    for (const [id, r] of relayed) {
+      if (r.socket === socket) { clearTimeout(r.timer); relayed.delete(id); }
     }
   });
 }
 
 /**
  * Several hosts can run at once (one per Chrome profile, or a new one starting
- * while the old one exits). The first one owns the socket; the others wait and
- * take over when it goes away. On macOS/Linux a leftover socket file from a
- * crashed host is detected by trying to connect to it.
+ * while the old one exits). The first one owns the socket; the others connect
+ * to it as peers, and one of them takes over when it goes away. On macOS/Linux
+ * a leftover socket file from a crashed host is detected by trying to connect.
  */
 function tryListen() {
-  if (ownsBridge) return;
+  if (ownsBridge || hub) return;
   const listen = () => {
     server = net.createServer(onClientConnection);
     server.on("error", (err) => {
       server = null;
       if (err.code === "EADDRINUSE" || err.code === "EACCES") {
-        setTimeout(tryListen, 3000);
+        connect(() => retry(3000));
       } else {
         log("bridge server error:", err.message);
         setTimeout(tryListen, 5000);
@@ -277,13 +420,43 @@ function tryListen() {
     });
   };
 
+  // Peers all see the hub go at the same moment; a random wait lets one of them be first.
+  const retry = (ms) => setTimeout(tryListen, ms + Math.random() * 400);
+  const connect = (onError) => {
+    const s = net.createConnection(PIPE_PATH);
+    let joined = false;
+    s.once("connect", () => { joined = true; joinHub(s); });
+    s.on("error", () => { if (!joined) onError(); });
+    s.on("close", () => { if (joined) { hub = null; failHubCalls(s); retry(50); } });
+  };
+
   if (process.platform === "win32") { listen(); return; }
 
   ensureStateDir();
   if (!fs.existsSync(PIPE_PATH)) { listen(); return; }
-  const probe = net.createConnection(PIPE_PATH);
-  probe.once("connect", () => { probe.destroy(); setTimeout(tryListen, 3000); }); // live owner
-  probe.once("error", () => { try { fs.unlinkSync(PIPE_PATH); } catch {} listen(); }); // stale file
+  connect(() => clearStale((live) => (live ? retry(0) : listen())));
+}
+
+/**
+ * Remove a dead socket file. Between the failed connection and now another host
+ * may have replaced it with a live one, so move it aside, look, and put it back
+ * if somebody answers.
+ */
+function clearStale(done) {
+  const aside = `${PIPE_PATH}.${process.pid}`;
+  try { fs.renameSync(PIPE_PATH, aside); } catch { done(false); return; }
+  const probe = net.createConnection(aside);
+  probe.once("connect", () => { probe.destroy(); try { fs.renameSync(aside, PIPE_PATH); } catch {} done(true); });
+  probe.once("error", () => { try { fs.unlinkSync(aside); } catch {} done(false); });
+}
+
+/** The hub went away: nobody is waiting for these answers any more. */
+function failHubCalls(socket) {
+  for (const [id, p] of pendingCalls) if (p.socket === socket) { clearTimeout(p.timer); pendingCalls.delete(id); }
+}
+
+function sendHostInfo() {
+  sendToExtension({ type: "HOST_INFO", info: { hostVersion: HOST_VERSION, pipe: PIPE_PATH, chat: describeChat(resolveChat()), node: process.version, defaultProfile: !!extensionInfo.id && savedDefault() === extensionInfo.id } });
 }
 
 function shutdown() {
@@ -316,14 +489,20 @@ readExtensionMessages((msg) => {
       extensionInfo = { ...extensionInfo, ...(msg.info || {}) };
       log("extension hello:", JSON.stringify(extensionInfo));
       broadcastExtensionInfo();
-      sendToExtension({ type: "HOST_INFO", info: { hostVersion: HOST_VERSION, pipe: PIPE_PATH, chat: describeChat(resolveChat()), node: process.version } });
+      if (hub) socketSend(hub, { type: "browser_info", info: extensionInfo });
+      if (extensionInfo.id && !savedDefault()) saveDefault(extensionInfo.id);
+      sendHostInfo();
+      return;
+    case "make_default":
+      if (extensionInfo.id) saveDefault(extensionInfo.id);
+      defaultChanged(null);
       return;
     case "BRIDGE_RESULT": {
       const p = pendingCalls.get(msg.id);
       if (!p) return;
       clearTimeout(p.timer);
       pendingCalls.delete(msg.id);
-      socketSend(p.socket, { id: p.clientReqId, result: msg.result ?? errorResult("Empty result from browser") });
+      socketSend(p.socket, { id: p.clientReqId, result: msg.result ?? errorResult("Empty result from browser"), browser: extensionInfo.id });
       return;
     }
     case "LOG":

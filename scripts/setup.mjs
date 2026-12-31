@@ -434,6 +434,7 @@ async function doctor() {
   const st = await bridgeStatus();
   if (st.ok) {
     ok(`bridge ${bridgePath()} is up (helper ${st.hostVersion}, pid ${st.hostPid})`);
+    if (st.browsers?.length > 1) ok(`${st.browsers.length} Chrome profiles connected: ${st.browsers.map((b) => `${b.name || b.id}${b.default ? " (default)" : ""}`).join(", ")}`);
     st.extension?.version ? ok(`extension ${st.extension.version} connected`) : warn("helper is running but the extension has not said hello yet");
   } else {
     fail(`bridge not reachable (${st.error}). Is Chrome open with the Periscope extension loaded and enabled?`);

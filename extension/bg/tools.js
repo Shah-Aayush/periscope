@@ -39,6 +39,7 @@ const DEFAULT_SETTINGS = {
   notify: true, // desktop notification when a task finishes or needs the user while they are elsewhere
   secretDestinations: [], // [{ name, argv }] local commands a page value may be handed to (browser_send_secret); none = off
   uploadFolders: [], // folders files may be uploaded from (browser_upload_file); none = off
+  profileName: "", // what agents call this Chrome profile when several are connected
   uploadTrustedSites: [], // hostnames (and their subdomains) where an upload from uploadFolders skips the per-file approval; none = every upload asks
 };
 
@@ -569,12 +570,45 @@ async function cursorDone(tabId) { try { await runInPage(tabId, "overlay.done", 
 // CDP input is preferred; if chrome.debugger is blocked (enterprise policy) we
 // fall back to synthetic DOM events, which work for most, not all, pages.
 let debuggerBlocked = false;
+const crowded = new Set(); // tabs where another extension's frame keeps the debugger out
 async function useCdp(tabId) {
   if (debuggerBlocked) return false;
-  try { await cdp.attach(tabId); return true; }
+  try { await cdp.attach(tabId); crowded.delete(tabId); return true; }
   catch (err) {
+    if (cdp.otherExtension(err)) crowded.add(tabId); else crowded.delete(tabId);
     if (/policy|not allowed|Cannot attach/i.test(err.message)) debuggerBlocked = true;
     return false;
+  }
+}
+
+/** Run a CDP action. { done: false } when Chrome refused it, so the caller can use DOM events. */
+async function tryCdp(tabId, action) {
+  if (!(await useCdp(tabId))) return { done: false, mayHaveRun: false };
+  try { return { done: true, value: await action() }; }
+  catch (err) {
+    if (!(err instanceof cdp.CdpRefused)) throw err;
+    await useCdp(tabId); // notes why, and attaches again when it can
+    return { done: false, mayHaveRun: err.mayHaveRun };
+  }
+}
+
+/** Why an action that needs the debugger cannot run here. */
+function noCdp(tabId, what) {
+  return crowded.has(tabId)
+    ? `${what} not possible right now: another extension (often a password manager) has a frame open on this page, and Chrome then lets no other extension send keys or mouse events. Clicking, typing into a field by ref and reading still work. Close that popup, or reload the page, and try again.`
+    : `${what} not possible: it needs chrome.debugger, which is blocked in this browser.`;
+}
+const cutOff = (did) => `Chrome cut Periscope off while it ${did}, because another extension opened a frame on the page. It may or may not have worked, so it was not repeated. Take a browser_snapshot to check before trying again.`;
+
+// The page's own world, for browser_evaluate without the debugger. Self-contained: Chrome serializes it.
+async function pageEval(source) {
+  try {
+    const v = await (0, eval)(source);
+    let json;
+    try { json = JSON.stringify(v, null, 2); } catch {}
+    return { ok: true, out: v === undefined ? "undefined" : json ?? String(v) };
+  } catch (err) {
+    return { ok: false, csp: /unsafe-eval|Content Security Policy|Trusted ?Type/i.test(String(err?.message)), error: String(err?.stack ?? err) };
   }
 }
 
@@ -646,7 +680,7 @@ async function dismissCover(tab, args, t) {
     await tools.browser_click({ ref: c.close.ref, tabId: tab.id });
     how = `Closed ${t.coveredBy} with ${c.close.label} [ref=${c.close.ref}]`;
   } else {
-    if (!(await useCdp(tab.id))) throw new ToolError(`${coveredMessage(t, false)} (Escape needs chrome.debugger, which is blocked here.)`);
+    if (!(await useCdp(tab.id))) throw new ToolError(`${coveredMessage(t, false)} (${noCdp(tab.id, "Pressing Escape is")})`);
     await cdp.pressKey(tab.id, "Escape");
     how = `Pressed Escape to close ${t.coveredBy}`;
   }
@@ -777,7 +811,7 @@ const secretBusy = new Set();
 // Tabs still showing a revealed value Periscope could not hide again: no screenshots until they navigate.
 const exposedTabs = new Set();
 chrome.tabs.onUpdated.addListener((tabId, info) => { if (info.status === "loading" || info.url) exposedTabs.delete(tabId); });
-chrome.tabs.onRemoved.addListener((tabId) => { exposedTabs.delete(tabId); secretBusy.delete(tabId); });
+chrome.tabs.onRemoved.addListener((tabId) => { exposedTabs.delete(tabId); secretBusy.delete(tabId); crowded.delete(tabId); });
 
 /** For tools that open a URL: the destination must not be blocked either. */
 async function checkDestination(url, settings) {
@@ -961,12 +995,13 @@ const tools = {
     } else throw new ToolError("Pass a ref, a selector, or x and y.");
 
     await showCursor(tab.id, point, `${args.button === "right" ? "Right-clicking" : args.doubleClick ? "Double-clicking" : "Clicking"} ${label}`);
-    if (await useCdp(tab.id)) {
-      await cursorClick(tab.id, point);
-      const dialog = await cdp.guardDialog(tab.id, () => cdp.click(tab.id, point.x, point.y, { button: args.button ?? "left", clickCount: args.doubleClick ? 2 : 1, modifiers: cdp.modifierMask(args.modifiers) }));
-      if (dialog) { await cursorDone(tab.id); return text(`${first}Clicked ${label}. ${dialogNote(dialog)}`); }
-    } else {
-      await cursorClick(tab.id, point);
+    await cursorClick(tab.id, point);
+    const sent = await tryCdp(tab.id, () => cdp.guardDialog(tab.id, () => cdp.click(tab.id, point.x, point.y, { button: args.button ?? "left", clickCount: args.doubleClick ? 2 : 1, modifiers: cdp.modifierMask(args.modifiers) })));
+    if (sent.value) { await cursorDone(tab.id); return text(`${first}Clicked ${label}. ${dialogNote(sent.value)}`); }
+    if (!sent.done) {
+      // Clicking a text field twice is harmless; anything else might act twice.
+      if (sent.mayHaveRun && !(loc && (await inFrame(tab.id, loc, "isTextField").catch(() => false)))) { await cursorDone(tab.id); throw new ToolError(first + cutOff(`clicked ${label}`)); }
+      if (crowded.has(tab.id) && ((args.button ?? "left") !== "left" || args.modifiers?.length)) throw new ToolError(first + noCdp(tab.id, "Right, middle and modifier clicks are"));
       let r;
       if (loc) r = await inFrame(tab.id, loc, "domClick", { doubleClick: args.doubleClick });
       else {
@@ -992,10 +1027,10 @@ const tools = {
     const at = { ...t.loc, ref: t.ref, selector: undefined };
     let after = "";
     if (args.submit) {
-      if (await useCdp(tab.id)) {
-        const dialog = await cdp.guardDialog(tab.id, () => cdp.pressKey(tab.id, "Enter"));
-        if (dialog) { await cursorDone(tab.id); return text(`Typed into ${t.label} and pressed Enter. ${dialogNote(dialog)}`); }
-      } else {
+      const sent = await tryCdp(tab.id, () => cdp.guardDialog(tab.id, () => cdp.pressKey(tab.id, "Enter")));
+      if (sent.value) { await cursorDone(tab.id); return text(`Typed into ${t.label} and pressed Enter. ${dialogNote(sent.value)}`); }
+      if (!sent.done) {
+        if (sent.mayHaveRun) throw new ToolError(`Typed into ${t.label}. ${cutOff("pressed Enter")}`);
         const r = await inFrame(tab.id, at, "domSubmit");
         if (!r?.ok) throw new ToolError(`Typed into ${t.label}, but could not submit: ${r?.error ?? "unknown error"}`);
       }
@@ -1063,7 +1098,7 @@ const tools = {
     const tab = await resolveTab(args);
     assertScriptable(tab);
     if (!args.key) throw new ToolError("Pass a key, e.g. Enter or Control+A.");
-    if (!(await useCdp(tab.id))) throw new ToolError("Key presses need chrome.debugger, which is blocked in this browser.");
+    if (!(await useCdp(tab.id))) throw new ToolError(noCdp(tab.id, "Key presses are"));
     await ensureVisible(tab);
     await runInPage(tab.id, "overlay.activity", `Pressing ${args.key}`).catch(() => {});
     const dialog = await cdp.guardDialog(tab.id, () => cdp.pressKey(tab.id, args.key));
@@ -1081,7 +1116,7 @@ const tools = {
     else throw new ToolError("Pass a ref, a selector, or x and y.");
     await ensureVisible(tab);
     await showCursor(tab.id, point, `Hovering ${label}`);
-    if (!(await useCdp(tab.id))) throw new ToolError("Hover needs chrome.debugger, which is blocked in this browser.");
+    if (!(await useCdp(tab.id))) throw new ToolError(noCdp(tab.id, "Hovering is"));
     await cdp.mouseMove(tab.id, point.x, point.y);
     // :hover styles apply on the next rendered frame; wait for one before
     // reporting, so a find or snapshot right after sees the opened menu.
@@ -1097,7 +1132,7 @@ const tools = {
     const from = await targetOf(tab.id, { ref: args.fromRef, selector: args.fromSelector }, "drag");
     const to = await locateTarget(tab.id, { ref: args.toRef, selector: args.toSelector }, { scroll: false });
     if (!to?.ok) throw new ToolError(to?.error ?? "Drop target not found.");
-    if (!(await useCdp(tab.id))) throw new ToolError("Drag needs chrome.debugger, which is blocked in this browser.");
+    if (!(await useCdp(tab.id))) throw new ToolError(noCdp(tab.id, "Dragging is"));
     await ensureVisible(tab);
     await showCursor(tab.id, from, `Dragging ${from.label}`);
     await cursorClick(tab.id, from);
@@ -1123,9 +1158,8 @@ const tools = {
     const dy = dir === "up" ? -amount : dir === "down" ? amount : 0;
     const cx = Math.round(info.viewport.width / 2), cy = Math.round(info.viewport.height / 2);
     let after;
-    if (await useCdp(tab.id)) {
-      await ensureVisible(tab);
-      await cdp.wheel(tab.id, cx, cy, dx, dy);
+    await ensureVisible(tab);
+    if ((await tryCdp(tab.id, () => cdp.wheel(tab.id, cx, cy, dx, dy))).done) {
       await sleep(300);
       after = await runInPage(tab.id, "pageInfo");
       if (after.scroll.y === info.scroll.y && after.scroll.x === info.scroll.x) after = await runInPage(tab.id, "domScroll", { dx, dy });
@@ -1149,11 +1183,11 @@ const tools = {
         const t = await locateTarget(tab.id, args);
         if (!t?.ok) throw new ToolError(t?.error);
         const info = await runInPage(tab.id, "pageInfo");
-        if (!(await useCdp(tab.id))) throw new ToolError("Element screenshots need chrome.debugger, which is blocked in this browser.");
+        if (!(await useCdp(tab.id))) throw new ToolError(noCdp(tab.id, "A screenshot of one element is"));
         data = await cdp.screenshot(tab.id, { clip: { x: t.rect.x + info.scroll.x, y: t.rect.y + info.scroll.y, width: t.rect.width, height: t.rect.height } });
         note = `Screenshot of ${t.label}.`;
       } else if (args.fullPage) {
-        if (!(await useCdp(tab.id))) throw new ToolError("Full-page screenshots need chrome.debugger, which is blocked in this browser.");
+        if (!(await useCdp(tab.id))) throw new ToolError(noCdp(tab.id, "A full-page screenshot is"));
         data = await cdp.screenshot(tab.id, { fullPage: true });
         note = "Full-page screenshot.";
       } else {
@@ -1229,8 +1263,17 @@ const tools = {
     if (!settings.allowScripts) throw new ToolError("The user turned off script access in Periscope settings.");
     const tab = await resolveTab(args);
     assertScriptable(tab);
-    if (!(await useCdp(tab.id))) throw new ToolError("browser_evaluate needs chrome.debugger, which is blocked in this browser.");
-    const res = await cdp.send(tab.id, "Runtime.evaluate", { expression: String(args.expression), awaitPromise: true, returnByValue: true, userGesture: true, timeout: 30000 });
+    const ran = await tryCdp(tab.id, () => cdp.send(tab.id, "Runtime.evaluate", { expression: String(args.expression), awaitPromise: true, returnByValue: true, userGesture: true, timeout: 30000 }));
+    if (!ran.done) {
+      if (ran.mayHaveRun) throw new ToolError(cutOff("ran the script"));
+      if (!crowded.has(tab.id)) throw new ToolError(noCdp(tab.id, "Running JavaScript is"));
+      const [r] = await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, world: "MAIN", func: pageEval, args: [String(args.expression)] });
+      const v = r?.result;
+      if (v?.csp) throw new ToolError(`${noCdp(tab.id, "Running JavaScript is")} (This page's security policy also blocks the other way to run it.)`);
+      if (!v?.ok) throw new ToolError(`Script error: ${v?.error ?? "no result"}`);
+      return text(Sec.scrubAndTruncate(v.out, 20000));
+    }
+    const res = ran.value;
     if (res.exceptionDetails) {
       const d = res.exceptionDetails;
       throw new ToolError(`Script error: ${d.exception?.description ?? d.text}`);
@@ -1596,10 +1639,10 @@ async function typeInto(tabId, args, value, clear, quick = false) {
   }
   const preview = value.length > 28 ? `${value.slice(0, 28)}…` : value;
   await showCursor(tabId, t, `Typing "${t.type === "password" ? "••••" : preview}"`, true, quick ? 140 : undefined);
-  if (await useCdp(tabId)) {
-    if (clear && value === "") await cdp.pressKey(tabId, "Delete");
-    else await cdp.insertText(tabId, value);
-  } else {
+  const sent = await tryCdp(tabId, () => (clear && value === "" ? cdp.pressKey(tabId, "Delete") : cdp.insertText(tabId, value)));
+  if (!sent.done) {
+    // Replacing the whole value again is harmless; adding to it might add it twice.
+    if (sent.mayHaveRun && !clear) throw new ToolError(cutOff(`typed into ${t.label}`));
     const r = await inFrame(tabId, { ...loc, ref: t.ref, selector: undefined }, "domType", { text: value, clear });
     if (!r?.ok) throw new ToolError(r?.error ?? "Typing failed.");
   }
@@ -1640,7 +1683,7 @@ function frameOriginOf(loc) {
  * agent asks for it.
  */
 async function typeFocused(tab, args) {
-  if (!(await useCdp(tab.id))) throw new ToolError("Typing without a ref or selector sends the text to whatever has focus, which needs chrome.debugger, and that is blocked in this browser. Pass the field's ref or selector instead.");
+  if (!(await useCdp(tab.id))) throw new ToolError(`${noCdp(tab.id, "Typing without a ref or selector, into whatever has focus, is")} Or pass the field's ref or selector.`);
   const tree = await frameTree(tab.id);
   const f = focusedElement(tree.frames);
   if (f.frame?.blocked) throw new ToolError(`The focus is in a frame on a site the user has blocked (${hostOf(f.frame.info.url) || "inside a blocked frame"}). Periscope will not type there.`);
@@ -1897,6 +1940,8 @@ export async function callTool(name, args = {}, source = "ide", ctx = {}) {
     if (!result.isError && owner) await trackUse(name, args, source, owner, tab, result);
   } catch (err) {
     result = fail(err instanceof ToolError ? err.message
+      : err instanceof cdp.CdpRefused
+        ? cutOff(`ran ${name}`)
       : err instanceof cdp.CdpTimeout
         ? `${err.message}. Chrome pauses pages it is not showing. Turn on "Work in the background" in Periscope settings, or bring Chrome to the front, and try again.`
         : `Periscope error in ${name}: ${err.message}`);

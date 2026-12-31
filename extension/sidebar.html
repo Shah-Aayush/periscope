@@ -155,6 +155,11 @@
       <section class="group">
         <h3>Connection</h3>
         <dl class="kv" id="conn-info"></dl>
+        <label class="helper" for="profile-name">Name of this Chrome profile, for agents when several profiles have Periscope</label>
+        <div class="inline-form">
+          <input id="profile-name" type="text" placeholder="Name, e.g. Work" maxlength="40">
+          <button type="button" class="btn-secondary sm" id="profile-default">Use by default</button>
+        </div>
         <div class="row-actions">
           <button type="button" class="btn-secondary sm" id="reconnect" data-icon="renew">Reconnect</button>
           <button type="button" class="btn-tertiary sm" id="check-chat" data-icon="terminal"><span data-t="Check {chat}">Check chat</span></button>

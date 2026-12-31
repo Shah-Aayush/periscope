@@ -21,7 +21,7 @@ const { randomUUID } = require("crypto");
 const { bridgePath } = require("../shared/bridge-path");
 const { TOOLS, TOOL_TIMEOUTS } = require("./tools");
 
-const SERVER_VERSION = "5.15.1";
+const SERVER_VERSION = "5.16.0";
 const PIPE_PATH = bridgePath();
 const SUPPORTED_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -41,6 +41,9 @@ function projectName() {
 let socket = null;
 let socketBuf = "";
 const pending = new Map(); // id -> resolve
+// The Chrome profile this session works in: the one that answered its first
+// call, or the one picked with browser_profiles. It never changes by itself.
+let profile = null;
 const connectWaiters = new Set();
 
 function connectBridge() {
@@ -63,14 +66,14 @@ function connectBridge() {
       try { msg = JSON.parse(line); } catch { continue; }
       if (msg.type === "extension") continue;
       const resolve = pending.get(msg.id);
-      if (resolve) { pending.delete(msg.id); resolve(msg.result); }
+      if (resolve) { pending.delete(msg.id); resolve(msg); }
     }
   });
   s.on("error", () => {});
   s.on("close", () => {
     if (socket === s) socket = null;
     socketBuf = "";
-    for (const resolve of pending.values()) resolve(textResult("The browser connection closed while this call was running.", true));
+    for (const resolve of pending.values()) resolve({ result: textResult("The browser connection closed while this call was running.", true) });
     pending.clear();
     setTimeout(connectBridge, 1500);
   });
@@ -91,13 +94,15 @@ function bridgeRequest(payload, timeoutMs) {
     const timer = setTimeout(() => {
       if (!pending.has(id)) return;
       pending.delete(id);
-      resolve(textResult(`Timed out after ${Math.round(timeoutMs / 1000)}s waiting for the browser.`, true));
+      resolve({ result: textResult(`Timed out after ${Math.round(timeoutMs / 1000)}s waiting for the browser.`, true) });
     }, timeoutMs + 2000);
     pending.set(id, (r) => { clearTimeout(timer); resolve(r); });
+    if (!socket) { pending.get(id)({ result: textResult(NOT_CONNECTED, true) }); pending.delete(id); return; }
     socket.write(JSON.stringify({ id, ...payload, timeoutMs }) + "\n");
   });
 }
 
+const PROFILE_WAIT_MS = 6000;
 const NOT_CONNECTED = [
   "Periscope cannot reach the browser.",
   "Check that:",
@@ -110,15 +115,76 @@ function textResult(text, isError = false) {
   return { content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) };
 }
 
+// ── Chrome profiles ──────────────────────────────────────────────────────────
+
+const label = (b) => (b.name ? `"${b.name}" (${b.id})` : b.id);
+
+function profileLines(browsers) {
+  return browsers.map((b) => `- ${label(b)}${b.default ? ", default" : ""}${b.id === profile ? ", in use by this session" : ""}, extension ${b.version ?? "?"}`).join("\n");
+}
+
+/** { browsers, defaultMissing }, or null from a helper that does not know profiles yet. */
+async function connectedProfiles() {
+  const { result } = await bridgeRequest({ type: "browsers" }, 3000);
+  return Array.isArray(result?.browsers) ? result : null;
+}
+
+async function profilesTool({ action = "list", profile: wanted } = {}) {
+  const got = await connectedProfiles();
+  if (!got) return textResult("This Periscope helper does not support several Chrome profiles yet. Ask the user to run `node scripts/setup.mjs` in the periscope folder and to reload Periscope in chrome://extensions in each profile.", true);
+  const { browsers } = got;
+  if (!browsers.length) return textResult("No Chrome profile has reported its id. Ask the user to reload Periscope in chrome://extensions.", true);
+  if (action === "list") return textResult(`${browsers.length} Chrome profile${browsers.length === 1 ? "" : "s"} connected:\n${profileLines(browsers)}`);
+  if (action !== "use") return textResult(`Unknown action ${action}. Use list or use.`, true);
+  const key = String(wanted ?? "").trim().toLowerCase();
+  if (!key) return textResult(`Pass profile: the id or name of one of these:\n${profileLines(browsers)}`, true);
+  const byId = browsers.filter((b) => b.id.toLowerCase() === key);
+  const hits = byId.length ? byId : browsers.filter((b) => b.name.toLowerCase() === key);
+  if (hits.length > 1) return textResult(`More than one connected profile is called ${wanted}. Pass the id instead:\n${profileLines(hits)}`, true);
+  if (!hits.length) return textResult(`No connected Chrome profile is called ${wanted}. Connected:\n${profileLines(browsers)}`, true);
+  profile = hits[0].id;
+  return textResult(`This session now works in Chrome profile ${label(hits[0])}. Its tabs and logins are separate: call browser_tabs to see them, and do not reuse tab ids or refs from the other profile.`);
+}
+
+function profileGone(browsers = []) {
+  return textResult([
+    `The Chrome profile this session works in (${profile}) is not connected, so nothing was done.`,
+    browsers.length ? `Connected now:\n${profileLines(browsers)}` : "No other profile is connected.",
+    "Ask the user to open that profile's window. To work in another profile instead, which has other logins, call browser_profiles with action \"use\".",
+  ].join("\n"), true);
+}
+
 async function callTool(name, args) {
   const connected = await waitForBridge(4000);
   if (!connected) {
     if (name === "browser_status") return textResult(`Not connected.\nBridge: ${PIPE_PATH}\n\n${NOT_CONNECTED}`, true);
     return textResult(NOT_CONNECTED, true);
   }
+  if (name === "browser_profiles") return profilesTool(args);
   const timeoutMs = TOOL_TIMEOUTS[name] ?? 90000;
-  const result = await bridgeRequest({ type: "call", name, args }, timeoutMs);
+  const giveUp = Date.now() + PROFILE_WAIT_MS;
+  let r;
+  for (;;) {
+    r = await bridgeRequest({ type: "call", name, args, ...(profile ? { browser: profile } : {}) }, timeoutMs);
+    if (r.error !== "browser_not_connected") break;
+    // It may only be reconnecting (extension reloaded, or another helper took over).
+    if (Date.now() > giveUp) return profileGone(r.browsers);
+    await new Promise((res) => setTimeout(res, 500));
+    if (!(await waitForBridge(4000))) return textResult(NOT_CONNECTED, true);
+  }
+  const { result } = r;
   if (!result || !Array.isArray(result.content)) return textResult("The browser returned an empty result.", true);
+  const first = !profile && !!r.browser;
+  if (first) profile = r.browser;
+  if (first || name === "browser_status") {
+    const got = await connectedProfiles();
+    const mine = got?.browsers.find((b) => b.id === profile);
+    if (mine && first && got.defaultMissing) {
+      result.content.push({ type: "text", text: `Note: the user's default Chrome profile is not connected, so this session works in profile ${label(mine)}, which may have other logins. If that is not the one the user meant, stop and ask.` });
+    } else if (mine && name === "browser_status" && got.browsers.length > 1) {
+      result.content.push({ type: "text", text: `Chrome profile: ${label(mine)}, one of ${got.browsers.length} connected (browser_profiles lists them).` });
+    }
+  }
   return result;
 }
 

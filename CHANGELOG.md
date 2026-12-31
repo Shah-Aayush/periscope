@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 5.16.0
+
+- **Several Chrome profiles at once.** Periscope used to serve only the first profile that connected; the others waited. Now every profile that has the extension is reachable at the same time. The new `browser_profiles` tool lists them and picks one for the session. A session stays in its profile: if that profile closes, its calls fail with a list of what is connected, and never move to another profile's tabs and logins by themselves. Settings, under Connection, has a name for the profile and a **Use by default** button; until you choose, the first profile that connects is the default. Access level, blocked sites and Pause stay separate for each profile. `--doctor` lists the connected profiles. **After updating, reload Periscope in `chrome://extensions` in every profile, your main one first.**
+- **Pages where another extension opens a popup.** Password managers put a small frame of their own on the page when a field gets focus. Chrome then shuts every other extension's debugger out of that page, so Periscope failed with "Cannot access a chrome-extension:// URL of different extension" or "Detached while handling command". Clicking, typing, filling forms, submitting, scrolling and running scripts now carry on another way while the popup is there. Key presses, hover, drag and element screenshots cannot, and say what is in the way. An action Chrome cut off half way is not repeated when that could do it twice; the agent is told to check the page.
+- The browser test suites no longer touch the Periscope you use on macOS and Linux.
 
 - `--clients <id>` now adds to the clients setup already registered, so `--doctor` and `--uninstall` still cover the others.
 - `--clients <id>` for a client that is not installed now says so, instead of failing with the client's own error.

@@ -36,8 +36,11 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   for (const fn of listeners) { try { fn(tabId, method, params); } catch {} }
 });
 
-chrome.debugger.onDetach.addListener((source) => {
+const cancelled = new Set(); // tabs where the user clicked Cancel on Chrome's debugging bar
+
+chrome.debugger.onDetach.addListener((source, reason) => {
   if (!source.tabId) return;
+  if (reason === "canceled_by_user") cancelled.add(source.tabId); else cancelled.delete(source.tabId);
   attached.delete(source.tabId);
   dialogs.delete(source.tabId);
   focused.delete(source.tabId);
@@ -53,6 +56,7 @@ export async function attach(tabId) {
     if (!/already attached/i.test(err.message)) throw new Error(`Could not control this tab: ${err.message}`);
   }
   attached.add(tabId);
+  cancelled.delete(tabId);
   await send(tabId, "Page.enable").catch(() => {});
   await send(tabId, "Network.enable", { maxPostDataSize: 65536 }).catch(() => {});
 }
@@ -84,6 +88,25 @@ export async function emulateFocus(tabId, on) {
 export class CdpTimeout extends Error {}
 
 /**
+ * Chrome does not let one extension debug a page that shows a frame of another
+ * extension (a password manager's popup under a field, say). It detaches when
+ * such a frame appears and refuses until it is gone. mayHaveRun: the command
+ * was cut off part way, so it may already have taken effect.
+ */
+export class CdpRefused extends Error {
+  constructor(message, mayHaveRun) { super(message); this.mayHaveRun = mayHaveRun; }
+}
+const OTHER_EXTENSION = /chrome-extension:\/\/ URL of different extension/i;
+export function otherExtension(err) { return OTHER_EXTENSION.test(err?.message ?? ""); }
+
+function refusal(tabId, err) {
+  if (cancelled.has(tabId)) return err; // the user stopped it: do not carry on another way
+  if (otherExtension(err) || /Debugger is not attached/i.test(err.message)) { attached.delete(tabId); return new CdpRefused(err.message, false); }
+  if (/Detached while handling command/i.test(err.message)) { attached.delete(tabId); return new CdpRefused(err.message, true); }
+  return err;
+}
+
+/**
  * Send a CDP command. Commands that need the page to render (input, screenshots)
  * can wait for a long time while Chrome has paused the page, for example when
  * its window is minimized, so every command gets a deadline.
@@ -93,7 +116,7 @@ export function send(tabId, method, params = {}, timeoutMs = 15000) {
   const deadline = new Promise((_, reject) => {
     timer = setTimeout(() => reject(new CdpTimeout(`Chrome did not answer ${method} within ${Math.round(timeoutMs / 1000)}s`)), timeoutMs);
   });
-  const call = chrome.debugger.sendCommand({ tabId }, method, params);
+  const call = chrome.debugger.sendCommand({ tabId }, method, params).catch((err) => { throw refusal(tabId, err); });
   call.catch(() => {}); // it may settle after the deadline
   return Promise.race([call, deadline]).finally(() => clearTimeout(timer));
 }
@@ -149,10 +172,15 @@ export async function mouseMove(tabId, x, y, modifiers = 0) {
 }
 
 export async function click(tabId, x, y, { button = "left", clickCount = 1, modifiers = 0 } = {}) {
-  await mouseMove(tabId, x, y, modifiers);
-  for (let i = 1; i <= clickCount; i++) {
-    await send(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button, buttons: BUTTON_MASK[button], clickCount: i, modifiers });
-    await send(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button, buttons: 0, clickCount: i, modifiers });
+  await mouseMove(tabId, x, y, modifiers).catch((err) => { if (err instanceof CdpRefused) err.mayHaveRun = false; throw err; });
+  try {
+    for (let i = 1; i <= clickCount; i++) {
+      await send(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button, buttons: BUTTON_MASK[button], clickCount: i, modifiers });
+      await send(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button, buttons: 0, clickCount: i, modifiers });
+    }
+  } catch (err) {
+    if (err instanceof CdpRefused) err.mayHaveRun = true; // pressed at least, perhaps clicked
+    throw err;
   }
 }
 

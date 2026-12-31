@@ -8,16 +8,15 @@
  *   --keep-open  leave Chrome running at the end to look around
  *   --shots      save screenshots to tests/e2e/out for the README
  *
- * Needs `node scripts/setup.mjs` to have registered the native host. Uses an
- * isolated bridge pipe and a mock `bob`, so a real install is not disturbed.
+ * Runs setup into a folder of its own and uses an isolated bridge pipe and a
+ * mock `bob`, so a real install is not disturbed.
  */
 
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 import {
-  REPO, EXT_ID, TEST_PIPE, sleep, startServer, launchChrome, stopChrome, loadExtension, attachPage, mcpClient, textOf, findOverlayButton,
+  REPO, EXT_ID, TEST_PIPE, runSetup, sleep, startServer, launchChrome, stopChrome, loadExtension, attachPage, mcpClient, textOf, findOverlayButton,
 } from "./lib.mjs";
 import { frameChecks } from "./frames.mjs";
 
@@ -44,7 +43,7 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
 let chrome, server, mcp;
 try {
   console.log("Setup");
-  const setup = spawnSync(process.execPath, [path.join(REPO, "scripts", "setup.mjs"), "--clients", "none"], { encoding: "utf8" });
+  const setup = runSetup();
   expect(setup.status === 0, `setup failed:\n${setup.stdout}\n${setup.stderr}`);
   server = await startServer(8765);
   chrome = await launchChrome({ env });
@@ -801,7 +800,7 @@ try {
   console.log(`\n${results.length - failed.length}/${results.length} passed${failed.length ? `; failed: ${failed.map((f) => f.name).join(", ")}` : ""}`);
   if (failed.length) {
     // Evidence for intermittent failures: the helper's view of the same run.
-    const log = path.join(os.homedir(), ".periscope", "host.log");
+    const log = path.join(process.env.PERISCOPE_STATE_DIR ?? path.join(os.homedir(), ".periscope"), "host.log");
     if (fs.existsSync(log)) console.log(`\nLast lines of ${log}:\n${fs.readFileSync(log, "utf8").trim().split("\n").slice(-25).join("\n")}`);
   }
   try { await mcp?.close(); } catch {}

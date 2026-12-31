@@ -741,6 +741,14 @@
     return { ok: true, needsClick: current !== !!checked };
   }
 
+  /** A field you type into, where a second click changes nothing. */
+  function isTextField({ ref, selector }) {
+    const { el } = resolve({ ref, selector });
+    if (!el) return false;
+    if (el.isContentEditable || el.tagName === "TEXTAREA") return true;
+    return el.tagName === "INPUT" && !["button", "submit", "reset", "image", "checkbox", "radio", "file", "color", "range"].includes(el.type);
+  }
+
   function fieldKind({ ref, selector }) {
     const { el, error } = resolve({ ref, selector });
     if (error) return { error };
@@ -1276,7 +1284,7 @@
   globalThis.__periscope = {
     version: 1,
     setFrame, frameInfo, frameCover, waitCheck, hasSelector,
-    snapshot, find, getText, target, selectOption, prepareType, readValue, setChecked, fieldKind, pageInfo, readiness, watchCheck, secretTarget, readSecret, fileTarget, setFile,
+    snapshot, find, getText, target, selectOption, prepareType, readValue, setChecked, fieldKind, isTextField, pageInfo, readiness, watchCheck, secretTarget, readSecret, fileTarget, setFile,
     domClick, domType, domScroll, domSubmit, audit, nextFrame,
     overlay,
   };

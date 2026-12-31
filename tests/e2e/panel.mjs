@@ -9,8 +9,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
-import { REPO, EXT_ID, TEST_PIPE, sleep, startServer, launchChrome, stopChrome, loadExtension, cdpConnect, pageTargets } from "./lib.mjs";
+import { REPO, EXT_ID, TEST_PIPE, runSetup, sleep, startServer, launchChrome, stopChrome, loadExtension, cdpConnect, pageTargets } from "./lib.mjs";
 
 const args = new Set(process.argv.slice(2));
 const OUT = path.join(REPO, "tests", "e2e", "out");
@@ -40,7 +39,7 @@ const expect = (c, m) => { if (!c) throw new Error(m); };
 
 let chrome, server;
 try {
-  const setup = spawnSync(process.execPath, [path.join(REPO, "scripts", "setup.mjs"), "--clients", "none"], { encoding: "utf8" });
+  const setup = runSetup();
   expect(setup.status === 0, setup.stdout + setup.stderr);
   server = await startServer(8765);
   chrome = await launchChrome({ env });

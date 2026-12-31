@@ -120,6 +120,23 @@ function freePort() {
   });
 }
 
+/**
+ * Run setup for the test browser. On macOS and Linux it gets a home and state
+ * folder of its own, so the Periscope you use is neither re-registered nor
+ * restarted. (Windows registers native hosts in the registry, which is shared.)
+ */
+export function runSetup() {
+  const env = { ...process.env, PERISCOPE_PIPE: TEST_PIPE };
+  if (process.platform !== "win32") {
+    const state = fs.mkdtempSync(path.join(os.tmpdir(), "periscope-state-"));
+    process.once("exit", () => { try { fs.rmSync(state, { recursive: true, force: true }); } catch {} });
+    process.env.PERISCOPE_STATE_DIR = env.PERISCOPE_STATE_DIR = state; // the browser, helper and MCP server started later use it too
+    env.HOME = path.join(state, "home");
+    for (const d of ["Library/Application Support/Google/Chrome", ".config/google-chrome"]) fs.mkdirSync(path.join(env.HOME, d), { recursive: true });
+  }
+  return spawnSync(process.execPath, [path.join(REPO, "scripts", "setup.mjs"), "--clients", "none"], { encoding: "utf8", env });
+}
+
 const running = new Set();
 // Never leave a test Chrome behind, even when the run is interrupted.
 function stopAllNow() { for (const c of running) killTree(c); }
