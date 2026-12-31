@@ -170,8 +170,12 @@ async function handlePanelMessage(port, msg) {
     case "settings_set": {
       const settings = await tools.saveSettings(msg.patch ?? {});
       broadcast({ type: "settings", settings });
+      if ("profileName" in (msg.patch ?? {})) native.sayHello();
       return;
     }
+    case "make_default":
+      native.makeDefault();
+      return;
     case "get_logs": {
       reply({
         type: "logs", id: msg.id, tabId: msg.tabId,

@@ -94,7 +94,8 @@ test("MCP tool list matches the tools the extension implements", () => {
   const src = fs.readFileSync(path.join(REPO, "extension", "bg", "tools.js"), "utf8");
   const implemented = new Set([...src.matchAll(/^\s{2}async (browser_\w+)\(/gm)].map((m) => m[1]));
   const declared = new Set(TOOLS.map((t) => t.name));
-  assert.deepEqual([...declared].filter((n) => !implemented.has(n)), [], "declared in MCP but not implemented");
+  const serverOnly = ["browser_profiles"]; // answered by the MCP server itself
+  assert.deepEqual([...declared].filter((n) => !implemented.has(n)), serverOnly, "declared in MCP but not implemented");
   assert.deepEqual([...implemented].filter((n) => !declared.has(n)), [], "implemented but not exposed over MCP");
 });
 

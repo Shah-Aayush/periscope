@@ -1330,9 +1330,12 @@ function renderSettings() {
     [cap(state.profile.chatLabel), !state.chat.checked ? "Checking…" : state.chat.ok ? (state.chat.version || "Ready") : (state.chat.error || "Not found")],
     ["MCP bridge", n.host?.pipe ?? "Not running"],
     ["Node.js", n.host?.node ?? "-"],
+    ["Default profile", !n.connected ? "-" : n.host?.defaultProfile ? "Yes, agents start here" : "No, agents start in another profile"],
   ];
   $("#conn-info").innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(String(v))}</dd>`).join("");
+  $("#profile-default").hidden = !n.connected || !!n.host?.defaultProfile;
   const s = state.settings;
+  if (document.activeElement !== $("#profile-name")) $("#profile-name").value = s.profileName ?? "";
   for (const r of $$('input[name="ideAccess"]')) r.checked = r.value === (s.ideAccess ?? "full");
   $("#set-confirm").checked = !!s.confirmActions;
   $("#set-notify").checked = s.notify !== false;
@@ -1373,6 +1376,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 const saveSetting = (patch) => send({ type: "settings_set", patch });
 $$('input[name="ideAccess"]').forEach((r) => r.addEventListener("change", () => saveSetting({ ideAccess: r.value })));
+$("#profile-name").addEventListener("change", (e) => saveSetting({ profileName: e.target.value.trim().slice(0, 40) }));
+$("#profile-default").addEventListener("click", () => send({ type: "make_default" }));
 $("#set-confirm").addEventListener("change", (e) => saveSetting({ confirmActions: e.target.checked }));
 $("#set-notify").addEventListener("change", (e) => saveSetting({ notify: e.target.checked }));
 $("#set-cursor").addEventListener("change", (e) => saveSetting({ showCursor: e.target.checked }));

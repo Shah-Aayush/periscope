@@ -144,6 +144,7 @@ MCP clients see these as the `periscope` server. Element refs like `e12` come fr
 | Tool | What it does |
 |---|---|
 | `browser_status` | Is the browser connected, which tab the agent is working in, is it paused |
+| `browser_profiles` | List the Chrome profiles that have Periscope, or pick the one this session works in |
 | `browser_tabs` | List, open, switch to or close tabs |
 | `browser_navigate` | Open a URL and wait until the page has settled (single-page apps included); also `back`, `forward`, `reload` |
 | `browser_snapshot` | Outline of the page (roles, names, values, states) with refs for every control, frames included |
@@ -180,6 +181,7 @@ MCP clients see these as the `periscope` server. Element refs like `e12` come fr
 - **Secrets are scrubbed before they leave the browser**: bearer tokens, cookies, JWTs, GitHub, AWS, Slack and AI keys, password fields, and secret-looking JSON keys, in page text, console output, URLs and network bodies.
 - **You stay in control**: Stop and Pause, read-only or off for MCP clients, blocked sites, and optional "ask me before each action" for the panel agent.
 - **You can see which tabs each task uses.** Every Act task and every IDE workspace gets its own tab group, named after it and in its own colour; its name starts with a question mark while the agent waits for you and with a check mark once the task is done, when it also folds away. Drag a tab into a group to share it. Turn on **Let your AI agent use only its own group's tabs** in settings to keep an IDE agent inside its group.
+- **Each Chrome profile is separate.** Load Periscope in every profile you want agents to reach; a profile without it cannot be seen. A session stays in one profile until the agent picks another with `browser_profiles`. If that profile closes, its calls fail instead of moving to other logins. Access level, blocked sites and Pause are set per profile. Settings, under Connection, names a profile and makes it the default.
 - **It works in the background.** The agent keeps working in tabs you are not looking at and in minimized windows, without bringing Chrome to the front.
 - **The agent does not enter passwords, payment details or one-time codes, or solve CAPTCHAs.** It hands those to you.
 - **Reaching your computer needs you, each time.** Handing a page's secret to a local command and uploading a local file are off until you set them up in Settings, and you approve every use in a Periscope window that pages and agents cannot reach. See [docs/security.md](docs/security.md).
@@ -217,6 +219,7 @@ More detail, including how refs, the cursor, capture and the connection lifecycl
 | Panel says no chat CLI was found | Install one of the supported CLIs, sign in once, and run setup again. Or pick one with `--chat <id>`. |
 | Ollama chat does nothing | Pull the model first (`ollama pull llama3.2`) and run setup with `--chat ollama:llama3.2`. |
 | Nothing happens on `file://` pages | Turn on **Allow access to file URLs** for Periscope in `chrome://extensions`. |
+| "another extension has a frame open on this page" | A password manager or similar opened its popup, and Chrome then blocks real keys and mouse events from Periscope. Clicking, typing into fields and reading still work; close the popup for the rest. |
 | Clicks use DOM events instead of real input | Your organization blocks `chrome.debugger`. Most things still work; key presses, hover, drag and full-page screenshots need it. |
 
 The helper writes a short log to `~/.periscope/host.log`. See [docs/troubleshooting.md](docs/troubleshooting.md) for more.
@@ -230,7 +233,8 @@ No build step: the extension is plain JavaScript you load unpacked.
 ```bash
 cd tests && npm install
 npm test              # unit tests: MCP protocol, helper relay, redaction, agent parsing
-npm run e2e           # real Chrome + helper + MCP client, 31 checks
+npm run e2e           # real Chrome + helper + MCP client
+node e2e/profiles.mjs # two Chrome profiles at once, and pages with another extension's popup
 npm run e2e:panel     # drives the side panel UI and saves screenshots
 ```
 

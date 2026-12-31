@@ -293,3 +293,76 @@ test("a CLI without ACP falls back to one process per prompt", async () => {
     assert.equal(r.text, "via bob run");
   } finally { host.p.kill(); }
 });
+
+const answerAs = (host, name) => host.onMessage((m) => { if (m.type === "BRIDGE_CALL") host.send({ type: "BRIDGE_RESULT", id: m.id, result: { content: [{ type: "text", text: name }] } }); });
+const askProfile = async (c, id, browser) => { c.send({ id, type: "call", name: "browser_tabs", args: {}, ...(browser ? { browser } : {}) }); return c.next((m) => m.id === id); };
+const untilListed = async (c, n) => {
+  for (let i = 0; i < 40; i++) {
+    c.send({ id: `l${i}`, type: "browsers" });
+    const r = (await c.next((m) => m.id === `l${i}`)).result;
+    if (r.browsers.length === n) return r;
+    await new Promise((r2) => setTimeout(r2, 100));
+  }
+  throw new Error(`never saw ${n} profiles`);
+};
+
+test("two profiles share the bridge: calls go to the profile they name, and to the default without a name", async () => {
+  const pipe = pipeName("profiles"), state = tmpState();
+  const a = startHost(pipe, state);
+  const c = await connectClient(pipe);
+  const b = startHost(pipe, state);
+  try {
+    answerAs(a, "from a"); answerAs(b, "from b");
+    a.send({ type: "HELLO", info: { version: "1", id: "aaaa", profileName: "Work" } });
+    await a.next((m) => m.type === "HOST_INFO");
+    b.send({ type: "HELLO", info: { version: "1", id: "bbbb", profileName: "Home" } });
+    const l = await untilListed(c, 2);
+    assert.deepEqual(l.browsers.map((x) => [x.id, x.name, x.default]), [["aaaa", "Work", true], ["bbbb", "Home", false]]);
+    const text = (m) => [m.result.content[0].text, m.browser];
+    assert.deepEqual(text(await askProfile(c, 1)), ["from a", "aaaa"]);
+    assert.deepEqual(text(await askProfile(c, 2, "bbbb")), ["from b", "bbbb"]);
+    assert.deepEqual(text(await askProfile(c, 3, "home")), ["from b", "bbbb"]);
+    const missing = await askProfile(c, 4, "cccc");
+    assert.equal(missing.error, "browser_not_connected");
+    assert.equal(missing.browsers.length, 2);
+
+    // The user picks the other profile as default; both Settings pages hear of it.
+    const told = a.next((m) => m.type === "HOST_INFO" && m.info.defaultProfile === false);
+    b.send({ type: "make_default" });
+    await told;
+    assert.deepEqual(text(await askProfile(c, 5)), ["from b", "bbbb"]);
+
+    // A client that goes away is announced in every profile.
+    const gone = b.next((m) => m.type === "BRIDGE_CLIENT_GONE");
+    c.s.destroy();
+    await gone;
+  } finally { a.p.kill(); b.p.kill(); }
+});
+
+test("a call running in a profile that closes fails at once, and a waiting profile takes over the bridge", async () => {
+  const pipe = pipeName("closing"), state = tmpState();
+  const a = startHost(pipe, state);
+  const c = await connectClient(pipe);
+  const b = startHost(pipe, state);
+  const d = startHost(pipe, state);
+  try {
+    a.send({ type: "HELLO", info: { version: "1", id: "aaaa" } });
+    b.send({ type: "HELLO", info: { version: "1", id: "bbbb" } });
+    d.send({ type: "HELLO", info: { version: "1", id: "dddd" } });
+    answerAs(d, "from d");
+    await untilListed(c, 3);
+    const got = b.next((m) => m.type === "BRIDGE_CALL");
+    const answer = askProfile(c, 1, "bbbb");
+    await got;
+    b.p.stdin.end();
+    assert.match((await answer).result.content[0].text, /closed while this call was running/);
+    a.p.stdin.end();
+    await new Promise((r) => setTimeout(r, 1200));
+    const c2 = await connectClient(pipe);
+    const r = await untilListed(c2, 1);
+    assert.equal(r.browsers[0].id, "dddd");
+    assert.equal(r.defaultMissing, true);
+    assert.equal((await askProfile(c2, 2, "dddd")).result.content[0].text, "from d");
+    c2.s.destroy();
+  } finally { for (const h of [a, b, d]) h.p.kill(); }
+});

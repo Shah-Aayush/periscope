@@ -32,6 +32,13 @@ The MCP server shows as connected even when Chrome is closed. Tools then return 
 - The extension ID is different from `moponlfnlnpeahkjklghchondaclhepo`. That happens if the `key` in `extension/manifest.json` was removed. Restore it and reload.
 - Look at `~/.periscope/host.log`. A line `bridge listening on ...` means the helper is up.
 
+## The agent works in the wrong Chrome profile
+
+- Every profile that should be reachable needs Periscope loaded in it (`chrome://extensions`, Load unpacked, the same folder).
+- In the profile agents should start in, open the panel's Settings and click **Use by default** under Connection. Give each profile a name there so the agent can tell them apart.
+- A session that is already running stays in its profile. Ask the agent to switch (`browser_profiles`).
+- All profiles need the same Periscope version: after an update, reload the extension in each one.
+
 ## The panel says "One more step: install the helper"
 
 Chrome could not find `dev.periscope.host`. Run `node scripts/setup.mjs`, then click **Reconnect** in the banner. On Windows, setup writes a registry key under `HKCU\Software\<browser>\NativeMessagingHosts`.

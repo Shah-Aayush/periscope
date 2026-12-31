@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Field popup</title>
+<h1>Fields that another extension opens a popup on</h1>
+<form id="form">
+  <label>Name <input id="name"></label>
+  <label>Client <input id="client" data-popup></label>
+  <label>Address <input id="address" data-popup></label>
+  <button id="save">Save</button>
+</form>
+<p id="out"></p>
+<script>
+  form.addEventListener("submit", (e) => { e.preventDefault(); out.textContent = `Saved ${name_()} / ${client.value} / ${address.value}`; });
+  const name_ = () => document.querySelector("#name").value;
+</script>
+</html>

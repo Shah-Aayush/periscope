@@ -5,6 +5,7 @@
  * Definitions live on the MCP side (not in the extension) so tools/list always
  * answers, even before Chrome is running. The extension implements each tool in
  * extension/bg/tools.js; keep the two lists in sync (tests/unit checks this).
+ * browser_profiles is the exception: the MCP server answers it itself.
  */
 
 const tabId = { type: "number", description: "Tab to act on. Defaults to the tab Periscope is working in (the active tab if none)." };
@@ -24,6 +25,18 @@ const TOOLS = [
     description: "Check that the browser is connected. Reports the extension version, the tab Periscope is working in, and whether the user has paused browser control. Call this first if another tool fails.",
     inputSchema: { type: "object", properties: {} },
     annotations: { readOnlyHint: true },
+  },
+  {
+    name: "browser_profiles",
+    description: "List the Chrome profiles that have Periscope connected, or pick the one this session works in. Each profile has its own tabs and logins. A session stays in one profile (the user's default at first) until you pick another here. Switch only when the user's task needs that profile.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["list", "use"], description: "Default: list." },
+        profile: { type: "string", description: "For action=use: the profile's id or name from the list." },
+      },
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false },
   },
   {
     name: "browser_tabs",

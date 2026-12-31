@@ -7,7 +7,7 @@
  * publish the state so the panel can show exactly what is wrong.
  */
 
-import { callTool, updateTask, getBrand } from "./tools.js";
+import { callTool, updateTask, getBrand, getSettings } from "./tools.js";
 
 export const HOST_NAME = "dev.periscope.host";
 
@@ -15,6 +15,33 @@ export const HOST_NAME = "dev.periscope.host";
 async function ideTask(project) {
   const name = (await getBrand()).agentShort || "Agent";
   return { owner: `ide:${project || "default"}`, title: project ? `${name}: ${project}` : name };
+}
+
+// Tells this Chrome profile apart from others that have Periscope. Random, and
+// kept in this profile's extension storage.
+let profileId = null;
+function getProfileId() {
+  profileId ??= chrome.storage.local.get("periscopeProfileId").then(async (r) => {
+    if (r.periscopeProfileId) return r.periscopeProfileId;
+    const id = crypto.randomUUID().slice(0, 8);
+    await chrome.storage.local.set({ periscopeProfileId: id });
+    return id;
+  }).catch((err) => { profileId = null; throw err; });
+  return profileId;
+}
+
+/** Introduce this profile to the helper; again when its name changes. */
+export async function sayHello() {
+  const p = port;
+  const m = chrome.runtime.getManifest();
+  const id = await getProfileId().catch(() => "");
+  const { profileName } = await getSettings();
+  try { p?.postMessage({ type: "HELLO", info: { version: m.version, name: m.name, userAgent: navigator.userAgent, id, profileName: profileName ?? "" } }); } catch {}
+}
+
+/** Agents work in this profile unless they pick another. */
+export function makeDefault() {
+  try { port?.postMessage({ type: "make_default" }); } catch {}
 }
 
 let port = null;
@@ -64,8 +91,7 @@ export function connect() {
     scheduleRetry();
   });
 
-  const m = chrome.runtime.getManifest();
-  port.postMessage({ type: "HELLO", info: { version: m.version, name: m.name, userAgent: navigator.userAgent } });
+  sayHello();
   clearInterval(heartbeat);
   heartbeat = setInterval(() => { try { port?.postMessage({ type: "PING" }); } catch {} }, 20000);
   return port;

@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Field popup (test fixture)",
+  "version": "1.0.0",
+  "description": "Opens a frame of its own under a focused field, as password managers do.",
+  "content_scripts": [{ "matches": ["http://127.0.0.1/*"], "js": ["content.js"], "run_at": "document_start" }],
+  "web_accessible_resources": [{ "resources": ["popup.html"], "matches": ["http://127.0.0.1/*"] }]
+}
